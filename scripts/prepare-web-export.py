@@ -21,7 +21,20 @@ def main() -> int:
     if WEB_ROOT.exists():
         shutil.rmtree(WEB_ROOT)
     WEB_ROOT.mkdir(parents=True)
-    subprocess.run([godot, "--headless", "--import", "--path", str(ROOT)], check=True)  # noqa: S603
+    imported = subprocess.run(  # noqa: S603
+        [godot, "--headless", "--import", "--path", str(ROOT)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if imported.stdout:
+        sys.stdout.write(imported.stdout)
+    if imported.stderr:
+        sys.stderr.write(imported.stderr)
+    import_output = f"{imported.stdout}{imported.stderr}"
+    if imported.returncode != 0 or "ERROR:" in import_output or "SCRIPT ERROR" in import_output:
+        print("web export import reported errors", file=sys.stderr)
+        return 1
     subprocess.run(  # noqa: S603
         [
             godot,
