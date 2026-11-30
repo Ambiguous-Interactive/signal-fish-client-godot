@@ -46,6 +46,8 @@ class PrepareWebExportTests(unittest.TestCase):
     def fake_run(self, command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
         self.calls.append(command)
         if "--import" in command:
+            self.assertIs(_kwargs.get("capture_output"), True)
+            self.assertIs(_kwargs.get("text"), True)
             return subprocess.CompletedProcess(
                 command,
                 self.import_returncode,
