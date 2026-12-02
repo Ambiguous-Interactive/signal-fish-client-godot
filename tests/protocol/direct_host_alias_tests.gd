@@ -77,6 +77,7 @@ func _test_host_boundary_matrix() -> void:
 		"0xef.0.1",
 		"255.0xffffff",
 		"239.1.",
+		"10.0.0.1.",
 	]:
 		_assert_rejected(host, "server-excluded Direct host")
 	for host: String in [
@@ -88,6 +89,8 @@ func _test_host_boundary_matrix() -> void:
 		"0x7f000001",
 		"2130706433",
 		"0100.0.0.1",
+		"010.0.0.1.",
+		"0x0a.0.0.1.",
 		"::1",
 		"2001:db8::1",
 		"::ffff:192.0.2.1",

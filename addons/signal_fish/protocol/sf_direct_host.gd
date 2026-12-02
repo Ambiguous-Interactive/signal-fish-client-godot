@@ -69,7 +69,7 @@ static func _parse_ipv4_literal(hostname: String) -> int:
 		return -1
 	var address := 0
 	for part: String in parts:
-		if part.is_empty() or part.length() > 3:
+		if part.is_empty() or part.length() > 3 or (part.length() > 1 and part.begins_with("0")):
 			return -1
 		var value := _parse_decimal(part)
 		if value < 0 or value > 255:
