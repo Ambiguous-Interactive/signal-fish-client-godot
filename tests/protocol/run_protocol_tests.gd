@@ -15,6 +15,7 @@ const DuplicateKeyTestsScript = preload("res://tests/protocol/duplicate_key_test
 const ConstructorCoercionTestsScript = preload("res://tests/protocol/constructor_coercion_tests.gd")
 const FuzzDecodeTestsScript = preload("res://tests/protocol/fuzz_decode_tests.gd")
 const UuidShapeTestsScript = preload("res://tests/protocol/uuid_shape_tests.gd")
+const DirectHostAliasTestsScript = preload("res://tests/protocol/direct_host_alias_tests.gd")
 const CompletionGuard = preload("res://tests/completion_guard.gd")
 
 const CLIENT_FIXTURE := "res://tests/fixtures/v2_client_messages.jsonl"
@@ -62,6 +63,7 @@ func _helper_suites_are_loadable() -> bool:
 		["constructor_coercion_tests", ConstructorCoercionTestsScript],
 		["fuzz_decode_tests", FuzzDecodeTestsScript],
 		["uuid_shape_tests", UuidShapeTestsScript],
+		["direct_host_alias_tests", DirectHostAliasTestsScript],
 	]
 	var loadable := true
 	for suite: Array in suites:
@@ -137,6 +139,7 @@ func _run() -> void:
 	_failures.append_array(ConstructorCoercionTestsScript.run())
 	_failures.append_array(FuzzDecodeTestsScript.run())
 	_failures.append_array(UuidShapeTestsScript.run())
+	_failures.append_array(DirectHostAliasTestsScript.run())
 	_run_completed = true
 
 

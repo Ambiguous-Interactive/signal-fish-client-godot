@@ -22,6 +22,7 @@ enum DeliveryGapReason {
 
 const SFTypeUtils = preload("res://addons/signal_fish/protocol/sf_type_utils.gd")
 const SFDiagnosticsScript = preload("res://addons/signal_fish/protocol/sf_diagnostics.gd")
+const SFDirectHostScript = preload("res://addons/signal_fish/protocol/sf_direct_host.gd")
 
 const U16_MAX := 65535
 const U32_MAX := 4294967295
@@ -442,11 +443,13 @@ static func validate_session_plan_info(data: Variant) -> String:
 		# (`DirectEndpoint::from_connection_info`, src/protocol/validation.rs).
 		# The host is a free-text address, not a UUID identifier (issue #151
 		# keeps it on the #149 non-empty rule).
-		if (
-			not _has_string(endpoint, "host")
-			or SFTypeUtils.string_or_empty(endpoint.get("host")).is_empty()
-		):
+		if not _has_string(endpoint, "host"):
 			return "SessionPlanInfo direct_endpoint requires non-empty string host"
+		var endpoint_host := SFTypeUtils.string_or_empty(endpoint.get("host"))
+		if endpoint_host.is_empty():
+			return "SessionPlanInfo direct_endpoint requires non-empty string host"
+		if not SFDirectHostScript.is_usable(endpoint_host):
+			return "SessionPlanInfo direct_endpoint host is not a usable Direct address"
 		if not _is_integer_value_in_range(endpoint.get("port", 0), 1, U16_MAX):
 			return "SessionPlanInfo direct_endpoint requires port in 1..65535"
 	if not _has_dict_array(dict, "peers"):

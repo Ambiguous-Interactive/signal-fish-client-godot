@@ -125,6 +125,11 @@ These signals only fire when `SignalFishConfig.protocol_version` is
 set to a positive version (opt-in; `0` omits the capabilities and keeps the
 v2 wire bytes) and the server negotiates a v3 session plan.
 
+A Direct plan rejects unspecified, multicast, limited-broadcast, and numeric
+alias endpoints, including IPv4-mapped IPv6 forms. A rejected plan emits
+`protocol_error` and leaves the previous plan active. Valid DNS and unicast
+targets keep their exact spelling.
+
 `going_away` is a best-effort drain advisory; the close that follows stays
 authoritative. `delivery_report` and `room_operation_result` are surfaced
 verbatim; the client never acts on them. `retry_after_secs` is `-1` when
