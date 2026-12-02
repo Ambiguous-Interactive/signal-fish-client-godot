@@ -25,9 +25,8 @@ static func is_usable(host: String) -> bool:
 		return hostname == host and not _is_unusable_ipv6(groups)
 	if hostname.is_valid_ip_address():
 		var address := _parse_ipv4_literal(hostname)
-		if address < 0:
-			return false
-		return hostname == host and not _is_unusable_ipv4(address)
+		if address >= 0:
+			return hostname == host and not _is_unusable_ipv4(address)
 	var alias := _parse_ipv4_alias(hostname)
 	if alias >= 0:
 		return not _is_unusable_ipv4(alias)
@@ -182,6 +181,10 @@ static func _parse_ipv6(address: String) -> Array[int]:
 	if compressed_at >= 0:
 		left_text = address.substr(0, compressed_at)
 		right_text = address.substr(compressed_at + 2)
+		# A dotted IPv4 component must occupy the final 32 bits. Compression
+		# after a dotted left side would move it away from that position.
+		if left_text.contains("."):
+			return empty
 	var left := _parse_ipv6_side(left_text)
 	if not left["ok"]:
 		return empty
