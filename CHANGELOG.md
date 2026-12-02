@@ -55,6 +55,11 @@ released version.
 
 ### Fixed
 
+- Direct session plans now reject unspecified, multicast, limited-broadcast,
+  and numeric alias endpoints, including IPv4-mapped IPv6 forms, matching the
+  server's host-election boundary. Valid DNS and unicast targets keep their
+  spelling (#579).
+
 - Native WebSocket send pressure returns `ERR_BUSY` and preserves the connection (#510).
 
 - Web sends during shutdown preserve the server close code and reason (#482).

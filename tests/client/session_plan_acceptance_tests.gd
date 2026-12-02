@@ -27,6 +27,7 @@ static func run(suite: Object) -> Array[String]:
 func run_all() -> void:
 	var cases: Array[Callable] = [
 		_test_direct_endpoint_refresh_and_relay_reset,
+		_test_direct_alias_fallback_and_usable_successor,
 		_test_spectator_baseline_retires_mesh,
 	]
 	CompletionGuard.drive(self, cases, _failures)
@@ -308,6 +309,185 @@ func _test_direct_endpoint_refresh_and_relay_reset() -> void:
 	mesh.free()
 	client.free()
 	_done()
+
+
+## Issue #579: server #1658/#1663 excludes an alias-only host and sends the
+## Relay fallback. A later usable host applies exactly, and a stale alias
+## Direct plan is refused without replacing the applied plan.
+func _test_direct_alias_fallback_and_usable_successor() -> void:
+	var client := _make_in_room_client()
+	var errors := _track_protocol_errors(client)
+	var mesh := _make_mesh()
+	_attach(mesh, client)
+	var fake: SFFakeTransportScript = client.transport
+	for player_id: String in [PLAYER_B, PLAYER_C]:
+		fake.inject_server_message(
+			{"type": "PlayerJoined", "data": {"player": ClientFixtures.player(player_id, "Peer")}}
+		)
+	var info := ClientFixtures.protocol_info()
+	info["protocol_version"] = 3
+	fake.inject_server_message({"type": "ProtocolInfo", "data": info})
+	var plans: Array[SFSessionTypesScript.SessionPlanInfo] = []
+	client.session_plan.connect(
+		func(plan: SFSessionTypesScript.SessionPlanInfo) -> void: plans.append(plan)
+	)
+
+	_inject_direct_plan(
+		fake,
+		"40000000-0000-0000-0000-000000000010",
+		PLAYER_B,
+		"192.0.2.10",
+		7000,
+		[_peer(PLAYER_B, true), _peer(PLAYER_C, false)]
+	)
+	_assert_equal(1, plans.size(), "usable Direct plan applies")
+	if plans.size() == 1:
+		var initial := plans[0]
+		_assert_equal(PLAYER_B, initial.host, "initial Direct host")
+		_assert(initial.direct_endpoint != null, "initial Direct endpoint")
+		if initial.direct_endpoint != null:
+			_assert_equal("192.0.2.10", initial.direct_endpoint.host, "initial Direct address")
+			_assert_equal(7000, initial.direct_endpoint.port, "initial Direct port")
+		_assert_equal(2, initial.peers.size(), "initial Direct peer count")
+
+	# Server #1658: an alias-only host elects no Direct target, so the shared
+	# fresh generation resets to Relay and retires the previous endpoint.
+	(
+		fake
+		. inject_server_message(
+			{
+				"type": "SessionPlan",
+				"data":
+				{
+					"generation": "40000000-0000-0000-0000-000000000011",
+					"topology": "relay",
+					"transport": "relay",
+					"peers": [],
+					"ice_servers": [],
+					"fallback": "relay",
+				}
+			}
+		)
+	)
+	_assert_equal(2, plans.size(), "alias fallback emits the Relay plan")
+	if plans.size() == 2:
+		var relay := plans[1]
+		_assert_equal(
+			"40000000-0000-0000-0000-000000000011", relay.generation, "fallback generation"
+		)
+		_assert_equal(SFSessionTypesScript.Topology.RELAY, relay.topology, "fallback topology")
+		_assert_equal(
+			SFSessionTypesScript.TransportKind.RELAY, relay.transport, "fallback transport"
+		)
+		_assert_equal("", relay.host, "fallback clears the host")
+		_assert(relay.direct_endpoint == null, "fallback clears the Direct endpoint")
+		_assert_equal(0, relay.peers.size(), "fallback clears peer obligations")
+		_assert_equal(relay, mesh.get("_plan"), "mesh retires the previous Direct target")
+
+	# A second usable host wins the next election. The successor generation
+	# replaces the Relay plan with its exact host, endpoint, and peers.
+	_inject_direct_plan(
+		fake,
+		"40000000-0000-0000-0000-000000000012",
+		PLAYER_C,
+		"198.51.100.7",
+		9001,
+		[_peer(PLAYER_C, true)]
+	)
+	_assert_equal(3, plans.size(), "usable successor applies")
+	if plans.size() == 3:
+		var successor := plans[2]
+		_assert_equal(PLAYER_C, successor.host, "successor host")
+		_assert(successor.direct_endpoint != null, "successor endpoint")
+		if successor.direct_endpoint != null:
+			_assert_equal("198.51.100.7", successor.direct_endpoint.host, "successor address")
+			_assert_equal(9001, successor.direct_endpoint.port, "successor port")
+		_assert_equal(1, successor.peers.size(), "successor peer count")
+		if successor.peers.size() == 1:
+			_assert_equal(PLAYER_C, successor.peers[0].player_id, "successor peer identity")
+			_assert_equal(true, successor.peers[0].initiate, "successor offer role")
+		_assert_equal(successor, mesh.get("_plan"), "mesh applies the usable successor")
+
+	# A stale or buggy server can still send an alias as a Direct endpoint.
+	# Reject it without replacing the applied generation or peer set.
+	var errors_before := errors.size()
+	(
+		fake
+		. inject_server_message(
+			{
+				"type": "SessionPlan",
+				"data":
+				{
+					"generation": "40000000-0000-0000-0000-000000000013",
+					"topology": "host",
+					"transport": "direct",
+					"host": PLAYER_B,
+					"direct_endpoint": {"host": "0", "port": 7000},
+					"peers": [_peer(PLAYER_B, true)],
+					"ice_servers": [],
+					"fallback": "relay",
+				}
+			}
+		)
+	)
+	_assert_equal(errors_before + 1, errors.size(), "alias Direct plan reports one protocol error")
+	_assert_equal(3, plans.size(), "rejected alias emits no plan")
+	if plans.size() == 3:
+		_assert_equal(
+			"40000000-0000-0000-0000-000000000012", plans[2].generation, "rejected plan stays stale"
+		)
+		_assert_equal(plans[2], mesh.get("_plan"), "mesh keeps the applied successor")
+		_assert(plans[2].direct_endpoint != null, "applied successor keeps its endpoint")
+		if plans[2].direct_endpoint != null:
+			_assert_equal(
+				"198.51.100.7", plans[2].direct_endpoint.host, "rejected plan changes no endpoint"
+			)
+
+	# Valid DNS and unicast targets remain usable.
+	_inject_direct_plan(
+		fake,
+		"40000000-0000-0000-0000-000000000014",
+		PLAYER_B,
+		"router.example.test",
+		7001,
+		[_peer(PLAYER_B, false)]
+	)
+	_assert_equal(4, plans.size(), "valid DNS Direct plan applies")
+	if plans.size() == 4:
+		_assert_equal("router.example.test", plans[3].direct_endpoint.host, "DNS host preserved")
+	_assert_equal(1, errors.size(), "only the alias plan reports a protocol error")
+	mesh.free()
+	client.free()
+	_done()
+
+
+func _inject_direct_plan(
+	fake: SFFakeTransportScript,
+	generation: String,
+	host_id: String,
+	host: String,
+	port: int,
+	peers: Array[Dictionary]
+) -> void:
+	(
+		fake
+		. inject_server_message(
+			{
+				"type": "SessionPlan",
+				"data":
+				{
+					"generation": generation,
+					"topology": "host",
+					"transport": "direct",
+					"host": host_id,
+					"direct_endpoint": {"host": host, "port": port},
+					"peers": peers,
+					"ice_servers": [],
+					"fallback": "relay",
+				}
+			}
+		)
+	)
 
 
 func _test_spectator_baseline_retires_mesh() -> void:
