@@ -59,11 +59,8 @@ const DELIVERY_GAP_REASON_FROM_STRING: Dictionary = {
 ## `DELIVERY_REPORT_MAX_GAPS`): refuse larger hostile arrays.
 const MAX_DELIVERY_GAPS := 256
 
-## The closed upstream `RoomOperationResult` variant set (server
-## `src/protocol/messages.rs` @ v0.9.1 wire commit, unchanged through
-## v0.10.0). The client never issues RoomOperations yet, so any result is
-## unsolicited: decoded and surfaced verbatim, never applied to session
-## state.
+## Upstream `RoomOperationResult` variants (server `src/protocol/messages.rs`
+## at fc75b0e0).
 const ROOM_OPERATION_RESULT_TYPES: Array[String] = [
 	"RoomJoined",
 	"RoomJoinFailed",
@@ -80,6 +77,7 @@ const ROOM_OPERATION_RESULT_TYPES: Array[String] = [
 	"PlayerBanned",
 	"PlayerUnbanned",
 	"AuthorityTransferred",
+	"SessionPromoted",
 ]
 
 
@@ -355,11 +353,9 @@ class DeliveryReportInfo:
 		return raw.duplicate(true)
 
 
-## A terminal response carried by a v3 `RoomOperationResult` (upstream
-## `RoomOperationResult`, 15 closed variants). [code]result_type[/code] is the
-## wire variant name; [code]data[/code] is the validated variant payload.
-## Correlation (matching one to a pending operation) lands with the
-## RoomOperation sender; until then every result is surfaced verbatim.
+## A terminal response carried by a v3 `RoomOperationResult`.
+## [code]operation_id[/code] echoes the request UUID, [code]result_type[/code]
+## names the wire variant, and [code]data[/code] holds its validated payload.
 class RoomOperationResultInfo:
 	extends RefCounted
 	var operation_id: String = ""

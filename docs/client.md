@@ -93,7 +93,7 @@ per event, and the mesh logs an error. The session stays live.
 
 Each method returns `Error`. The 12 v2 client messages map to these
 methods; `Authenticate` is sent automatically when the socket opens.
-`send_signal` and `send_transport_status` are the v3 additions.
+`send_signal`, `send_transport_status`, and `promote_to_mesh` require v3.
 `send_game_data_binary` rides the negotiated binary-frame route.
 
 ```gdscript
@@ -110,6 +110,7 @@ func join_as_spectator(game_name: String, room_code: String, spectator_name: Str
 func leave_spectator() -> Error
 func send_signal(to_peer: String, generation: String, signal_payload) -> Error
 func send_transport_status(transport_kind: int, is_up: bool) -> Error
+func promote_to_mesh() -> Error
 ```
 
 Room commands require an authenticated session. Sending one before
@@ -128,6 +129,17 @@ before a plan arrives, after the room or dial ends, or after a fresh
 baseline until the next plan. Each refusal emits `protocol_error`,
 returns an `Error`, and sends nothing - a dropped frame would only
 surface as a generic server error while the peer waits.
+
+`promote_to_mesh()` requests a Mesh + WebRTC plan for the current finalized
+relay room. Include `SignalFishClient.ROOM_OPERATION_IDS_CAPABILITY` in
+`SignalFishConfig.requested_capabilities` before connecting. The server must
+echo the capability in `protocol_info`. Each seat must support Mesh and WebRTC.
+
+`OK` means the request was sent. Listen for `mesh_promotion_result` to observe
+success or refusal. Use `session_plan` for routing and keep using the relay
+until direct channels are ready. `ERR_BUSY` indicates a pending request or
+send pressure. `ERR_UNAVAILABLE` indicates a missing prerequisite. Leaving,
+replacing the room, or disconnecting discards a pending request locally.
 
 ## Live spectators
 

@@ -234,6 +234,18 @@ static func transport_status(transport: Variant, connected: bool) -> Dictionary:
 	return SFEnvelopeScript.message("TransportStatus", {"transport": token, "connected": connected})
 
 
+## Request relay-to-mesh promotion (signal-fish-server fc75b0e0, v3).
+static func promote_to_mesh(operation_id: String) -> Dictionary:
+	if not SFTypeUtils.is_canonical_uuid_text(operation_id):
+		return _invalid_message(
+			"RoomOperation", "operation_id must be a lowercase hyphenated UUID", {}
+		)
+	return SFEnvelopeScript.message(
+		"RoomOperation",
+		{"operation_id": operation_id, "operation": SFEnvelopeScript.message("PromoteToMesh")}
+	)
+
+
 static func encode(envelope: Dictionary) -> String:
 	return SFEnvelopeScript.encode(envelope)
 

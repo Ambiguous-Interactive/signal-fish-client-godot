@@ -10,6 +10,8 @@ released version.
 
 ### Added
 
+- Request Mesh + WebRTC for a finalized relay room and observe success or refusal.
+
 - Send binary game data to one seated peer on compatible servers.
 
 - Add opt-in `SFWebRTCMesh.pair_recovery_enabled` to rebuild a closed WebRTC
@@ -50,8 +52,7 @@ released version.
   stays unchanged.
 - Three new v3 signals: `going_away` (graceful server-drain advisory),
   `delivery_report` (per-class delivery counters plus omission gaps), and
-  `room_operation_result` (surfaced verbatim). All are informational; the
-  client never acts on them.
+  `room_operation_result` (surfaced verbatim).
 
 ### Fixed
 

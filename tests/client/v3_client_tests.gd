@@ -40,6 +40,9 @@ func run_all() -> void:
 		_test_v3_advisory_events_surface,
 		_test_v3_send_methods,
 		_test_signal_gate_tracks_plan_identity,
+		_test_mesh_promotion,
+		_test_mesh_promotion_lifetime,
+		_test_mesh_promotion_reentrant_result_order,
 		_test_connect_token_reaches_wire,
 		_test_encode_boundary_refuses_unserializable_payload,
 	]
@@ -737,3 +740,266 @@ func _assert_string_contains(actual: String, expected_substring: String, label: 
 		)
 		return false
 	return true
+
+
+func _promotion_client(requested: bool, echoed: bool, version: int) -> SignalFishClientScript:
+	var config := _make_config()
+	config.protocol_version = 3
+	if requested:
+		config.requested_capabilities = PackedStringArray(["room_operation_ids"])
+	var client := _connect_new_client(config)
+	var fake: SFFakeTransportScript = client.transport
+	fake.inject_open()
+	var protocol := ClientFixtures.protocol_info()
+	protocol["protocol_version"] = version
+	protocol["capabilities"] = ["room_operation_ids"] if echoed else []
+	fake.inject_server_message({"type": "ProtocolInfo", "data": protocol})
+	fake.inject_server_message(
+		{"type": "Authenticated", "data": ClientFixtures.authenticated_data()}
+	)
+	return client
+
+
+func _promotion_room(fake: SFFakeTransportScript, state := "finalized") -> void:
+	var room := ClientFixtures.room_joined_data({"lobby_state": state})
+	fake.inject_server_message({"type": "RoomJoined", "data": room})
+
+
+func _promotion_relay_plan(fake: SFFakeTransportScript) -> void:
+	(
+		fake
+		. inject_server_message(
+			{
+				"type": "SessionPlan",
+				"data":
+				{
+					"generation": "40000000-0000-0000-0000-000000000001",
+					"topology": "relay",
+					"transport": "relay",
+					"peers": [],
+					"fallback": "relay",
+				},
+			}
+		)
+	)
+
+
+func _promotion_reply(
+	fake: SFFakeTransportScript, operation_id: String, result_type: String, payload: Dictionary
+) -> void:
+	(
+		fake
+		. inject_server_message(
+			{
+				"type": "RoomOperationResult",
+				"data":
+				{
+					"operation_id": operation_id,
+					"result": {"type": result_type, "data": payload},
+				},
+			}
+		)
+	)
+
+
+func _promotion_request_id(fake: SFFakeTransportScript) -> String:
+	if fake.sent_text.is_empty():
+		_failures.append("no promotion request on transport")
+		return ""
+	var wire: String = fake.sent_text.back()
+	var request: Dictionary = JSON.parse_string(wire)
+	var request_data: Dictionary = request.get("data", {})
+	var operation_id: String = request_data.get("operation_id", "")
+	_assert_equal(
+		(
+			'{"type":"RoomOperation","data":{"operation_id":"%s","operation":{"type":"PromoteToMesh"}}}'
+			% operation_id
+		),
+		wire,
+		"promotion uses the server's exact v3 wire request"
+	)
+	return operation_id
+
+
+func _test_mesh_promotion() -> void:
+	for settings: Array in [[false, true, 3], [true, false, 3], [true, true, 2]]:
+		var requested: bool = settings[0]
+		var echoed: bool = settings[1]
+		var version: int = settings[2]
+		var refused_client := _promotion_client(requested, echoed, version)
+		var refused_fake: SFFakeTransportScript = refused_client.transport
+		_promotion_room(refused_fake)
+		_promotion_relay_plan(refused_fake)
+		_assert_equal(ERR_UNAVAILABLE, refused_client.promote_to_mesh(), "requires negotiation")
+		_assert_equal(1, refused_fake.sent_text.size(), "unnegotiated promotion is unsent")
+		refused_client.free()
+
+	var client := _promotion_client(true, true, 3)
+	var fake: SFFakeTransportScript = client.transport
+	var results: Array[SFSessionTypesScript.RoomOperationResultInfo] = []
+	var generic: Array[String] = []
+	var events: Array[String] = []
+	var errors := _track_protocol_errors(client)
+	client.server_error.connect(func(message: String, _code: int) -> void: errors.append(message))
+	client.room_operation_result.connect(
+		func(result: SFSessionTypesScript.RoomOperationResultInfo) -> void:
+			generic.append(result.operation_id)
+	)
+	client.mesh_promotion_result.connect(
+		func(result: SFSessionTypesScript.RoomOperationResultInfo) -> void:
+			events.append("result")
+			results.append(result)
+	)
+	client.session_plan.connect(
+		func(_plan: SFSessionTypesScript.SessionPlanInfo) -> void: events.append("plan")
+	)
+
+	_assert_equal(ERR_UNAVAILABLE, client.promote_to_mesh(), "requires player room")
+	_promotion_room(fake, "lobby")
+	_promotion_relay_plan(fake)
+	_assert_equal(ERR_UNAVAILABLE, client.promote_to_mesh(), "requires finalization")
+	_promotion_room(fake)
+	_assert_equal(ERR_UNAVAILABLE, client.promote_to_mesh(), "requires live relay plan")
+	_promotion_relay_plan(fake)
+	events.clear()
+
+	fake.buffered_amount = 200_000_000
+	_assert_equal(ERR_BUSY, client.promote_to_mesh(), "client send cap reaches caller")
+	fake.buffered_amount = 0
+	fake.busy_on_send = true
+	_assert_equal(ERR_BUSY, client.promote_to_mesh(), "transport backpressure reaches caller")
+	_assert_equal(1, fake.sent_text.size(), "preconditions and backpressure send no frame")
+	fake.busy_on_send = false
+	_assert_equal(OK, client.promote_to_mesh(), "backpressure releases pending slot")
+	var first_id := _promotion_request_id(fake)
+	_assert_equal(ERR_BUSY, client.promote_to_mesh(), "one pending promotion per room")
+	_assert_equal(2, fake.sent_text.size(), "duplicate request is unsent")
+
+	var refusal := {
+		"reason": "seat does not support mesh", "error_code": "ROOM_SESSION_INCOMPATIBLE"
+	}
+	var foreign_id := "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+	_promotion_reply(fake, foreign_id, "OperationFailed", refusal)
+	_promotion_reply(fake, first_id, "PlayerBanned", {"player_id": PLAYER_B})
+	_assert_equal([], results, "foreign id and mismatched variant leave pending request")
+	_promotion_reply(fake, first_id, "OperationFailed", refusal)
+	_promotion_reply(fake, first_id, "OperationFailed", refusal)
+	if _assert_equal(1, results.size(), "matching refusal delivered once"):
+		_assert_equal("OperationFailed", results[0].result_type, "typed refusal variant")
+		_assert_equal(refusal, results[0].data, "refusal reason and code preserved")
+	_assert_equal(
+		[foreign_id, first_id, first_id, first_id], generic, "generic result signal preserved"
+	)
+	_assert_equal([], errors, "server refusal uses typed result only")
+	_assert_equal(["result"], events, "refusal does not publish a plan")
+
+	_assert_equal(OK, client.promote_to_mesh(), "refusal releases pending slot")
+	var second_id := _promotion_request_id(fake)
+	_assert_equal(false, first_id == second_id, "retry uses a fresh operation id")
+	var mesh_generation := "40000000-0000-0000-0000-000000000002"
+	fake.inject_server_message(
+		{"type": "SessionPlan", "data": ClientFixtures.session_plan_data(mesh_generation)}
+	)
+	_promotion_reply(fake, second_id, "SessionPromoted", {"generation": mesh_generation})
+	if _assert_equal(2, results.size(), "matching success delivered once"):
+		_assert_equal("SessionPromoted", results[1].result_type, "typed success variant")
+		_assert_equal(mesh_generation, results[1].data.get("generation"), "result generation")
+	_assert_equal(["result", "plan", "result"], events, "wire order and single plan publication")
+	_assert_equal(ERR_UNAVAILABLE, client.promote_to_mesh(), "mesh plan refuses another promotion")
+	client.free()
+	_done()
+
+
+func _test_mesh_promotion_lifetime() -> void:
+	var client := _promotion_client(true, true, 3)
+	var fake: SFFakeTransportScript = client.transport
+	var results: Array[String] = []
+	var nested_requests: Array[int] = []
+	client.mesh_promotion_result.connect(
+		func(result: SFSessionTypesScript.RoomOperationResultInfo) -> void:
+			results.append(result.operation_id)
+			nested_requests.append(client.promote_to_mesh())
+	)
+	_promotion_room(fake)
+	_promotion_relay_plan(fake)
+	_assert_equal(OK, client.promote_to_mesh(), "original room submits promotion")
+	var departed_id := _promotion_request_id(fake)
+	fake.inject_server_message({"type": "RoomLeft"})
+	_promotion_room(fake)
+	_promotion_relay_plan(fake)
+	_assert_equal(OK, client.promote_to_mesh(), "new room submits promotion")
+	var current_id := _promotion_request_id(fake)
+	var refusal := {"reason": "not eligible", "error_code": "INVALID_ROOM_STATE"}
+	_promotion_reply(fake, departed_id, "OperationFailed", refusal)
+	_assert_equal([], results, "departed room outcome cannot complete new request")
+	_promotion_reply(fake, current_id, "OperationFailed", refusal)
+	_assert_equal([current_id], results, "current room gets its result")
+	_assert_equal([OK], nested_requests, "callback can submit immediately")
+	var old_socket_id := _promotion_request_id(fake)
+
+	client.close()
+	var new_fake := SFFakeTransportScript.new()
+	client.transport = new_fake
+	_assert_equal(
+		OK, client.connect_to_server("ws://example.test/socket"), "new physical connection"
+	)
+	new_fake.inject_open()
+	new_fake.inject_server_message(
+		{"type": "Authenticated", "data": ClientFixtures.authenticated_data()}
+	)
+	_promotion_room(new_fake)
+	_promotion_relay_plan(new_fake)
+	_assert_equal(ERR_UNAVAILABLE, client.promote_to_mesh(), "negotiation reset on redial")
+	var protocol := ClientFixtures.protocol_info()
+	protocol["protocol_version"] = 3
+	protocol["capabilities"] = ["room_operation_ids"]
+	new_fake.inject_server_message({"type": "ProtocolInfo", "data": protocol})
+	_assert_equal(OK, client.promote_to_mesh(), "new socket submits after negotiation")
+	var new_socket_id := _promotion_request_id(new_fake)
+	_assert_equal(false, old_socket_id == new_socket_id, "redial does not reuse operation id")
+	_promotion_reply(new_fake, old_socket_id, "OperationFailed", refusal)
+	_assert_equal([current_id], results, "old socket outcome cannot complete new request")
+	_promotion_reply(new_fake, new_socket_id, "OperationFailed", refusal)
+	_assert_equal([current_id, new_socket_id], results, "new socket outcome completes")
+	client.free()
+	_done()
+
+
+func _test_mesh_promotion_reentrant_result_order() -> void:
+	var client := _promotion_client(true, true, 3)
+	var fake: SFFakeTransportScript = client.transport
+	var generic_ids: Array[String] = []
+	var scoped_ids: Array[String] = []
+	var refusal := {"reason": "not eligible", "error_code": "INVALID_ROOM_STATE"}
+	client.room_operation_result.connect(
+		func(result: SFSessionTypesScript.RoomOperationResultInfo) -> void:
+			generic_ids.append(result.operation_id)
+	)
+	client.mesh_promotion_result.connect(
+		func(result: SFSessionTypesScript.RoomOperationResultInfo) -> void:
+			scoped_ids.append(result.operation_id)
+			if scoped_ids.size() == 1:
+				_assert_equal(OK, client.promote_to_mesh(), "reentrant promotion accepted")
+				_promotion_reply(fake, _promotion_request_id(fake), "OperationFailed", refusal)
+	)
+	_promotion_room(fake)
+	_promotion_relay_plan(fake)
+	_assert_equal(OK, client.promote_to_mesh(), "initial promotion accepted")
+	var first_id := _promotion_request_id(fake)
+	_promotion_reply(fake, first_id, "OperationFailed", refusal)
+	var nested_id := _promotion_request_id(fake)
+	_assert_equal([first_id, nested_id], scoped_ids, "scoped replies keep received order")
+	_assert_equal([first_id, nested_id], generic_ids, "generic replies keep received order")
+
+	client.room_operation_result.connect(
+		func(_result: SFSessionTypesScript.RoomOperationResultInfo) -> void:
+			fake.inject_server_message({"type": "RoomLeft"}),
+		CONNECT_ONE_SHOT
+	)
+	_assert_equal(OK, client.promote_to_mesh(), "final promotion accepted")
+	_promotion_reply(fake, _promotion_request_id(fake), "OperationFailed", refusal)
+	_assert_equal(
+		[first_id, nested_id], scoped_ids, "room exit during generic callback retires reply"
+	)
+	client.free()
+	_done()

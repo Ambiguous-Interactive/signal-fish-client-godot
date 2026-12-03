@@ -69,9 +69,13 @@ signal peer_transport_status(peer_id: String, transport: int, connected: bool)
 signal going_away(deadline_ms: int, retry_after_secs: int)
 ## Exact delivery-accountability report (v3 only). Informational.
 signal delivery_report(report: SFSessionTypesScript.DeliveryReportInfo)
-## Terminal response for a room operation (v3 only). The client never issues
-## room operations yet, so any result is unsolicited and surfaced verbatim.
+## Terminal response for any room operation (v3 only), surfaced verbatim.
 signal room_operation_result(result: SFSessionTypesScript.RoomOperationResultInfo)
+## Matching response to [method promote_to_mesh] for the current room.
+## [code]SessionPromoted[/code] carries [code]data.generation[/code].
+## [code]OperationFailed[/code] carries [code]data.reason[/code] and may
+## carry [code]data.error_code[/code]. [signal session_plan] directs routing.
+signal mesh_promotion_result(result: SFSessionTypesScript.RoomOperationResultInfo)
 
 const SFEventsScript = preload("res://addons/signal_fish/protocol/sf_events.gd")
 const SFErrorCodesScript = preload("res://addons/signal_fish/protocol/sf_error_codes.gd")
@@ -109,6 +113,10 @@ const CLOSE_CODE_KICKED := 4007
 ## Request this capability through [member SignalFishConfig.requested_capabilities]
 ## to enable [method send_game_data_binary_to] on compatible servers.
 const ADDRESSED_BINARY_GAME_DATA_CAPABILITY := "addressed_binary_game_data"
+
+## Request this capability through [member SignalFishConfig.requested_capabilities]
+## to enable [method promote_to_mesh] on compatible servers.
+const ROOM_OPERATION_IDS_CAPABILITY := "room_operation_ids"
 
 const _PLAYER_ROOM_STATES: Array[SessionState] = [
 	SessionState.IN_ROOM_WAITING,
@@ -188,6 +196,11 @@ var _effective_game_data_format: int = SFTypesScript.GameDataEncoding.UNKNOWN
 # server actually picked, not the one the config requested.
 var _negotiated_protocol_version := 0
 var _addressed_binary_requested := false
+var _room_operation_ids_requested := false
+var _room_operation_ids_negotiated := false
+var _room_operation_sequence := 0
+var _pending_mesh_promotion_id := ""
+var _dispatching_mesh_promotion_result := false
 # Latest authoritative session plan. Sends gated on it mirror the rust
 # client's ensure_v3 + SessionPlanUnavailable + stale-generation refusals:
 # the server relays signals verbatim but refuses generation-less frames at
@@ -196,6 +209,7 @@ var _addressed_binary_requested := false
 # while the peer waits for a signal that never arrives (issue #330).
 var _session_plan_seen := false
 var _session_plan_generation := ""
+var _session_plan_is_relay := false
 
 
 func configure(config: SignalFishConfigScript) -> Error:
@@ -559,6 +573,43 @@ func send_transport_status(transport_kind: int, is_up: bool) -> Error:
 	)
 
 
+## Request a Mesh + WebRTC plan over the current connection (protocol v3).
+## Requires negotiated [constant ROOM_OPERATION_IDS_CAPABILITY] and a finalized
+## player room with a live relay plan. Returns OK when the transport accepts
+## the request, or ERR_BUSY if another promotion is pending or the send is
+## blocked. Subscribe to [signal mesh_promotion_result] for the server result.
+## Leaving or replacing the room or closing the connection discards the pending request.
+func promote_to_mesh() -> Error:
+	if (
+		_connection_state != ConnectionState.CONNECTED
+		or transport == null
+		or _session_state != SessionState.IN_ROOM_FINALIZED
+		or not _room_operation_ids_negotiated
+		or not _session_plan_is_relay
+	):
+		return ERR_UNAVAILABLE
+	if not _pending_mesh_promotion_id.is_empty():
+		return ERR_BUSY
+	# Encode a client-lifetime sequence into the custom UUID fields. Keep the
+	# sequence across room and socket resets so old terminal results cannot match.
+	_room_operation_sequence += 1
+	var operation_id := (
+		"%08x-%04x-8000-8000-%012x"
+		% [
+			_room_operation_sequence >> 48,
+			(_room_operation_sequence >> 32) & 0xffff,
+			_room_operation_sequence & 0xffffffff,
+		]
+	)
+	_pending_mesh_promotion_id = operation_id
+	var error := _send_envelope(
+		SFMessagesScript.promote_to_mesh(operation_id), "promote_to_mesh", false
+	)
+	if error != OK and _pending_mesh_promotion_id == operation_id:
+		_pending_mesh_promotion_id = ""
+	return error
+
+
 func _refuse_pre_v3(action: String) -> bool:
 	if _negotiated_protocol_version >= 3:
 		return false
@@ -705,6 +756,8 @@ func _open_transport(target: String) -> Error:
 	_negotiated_protocol_version = 0
 	_addressed_binary_requested = false
 	_addressed_binary_negotiated = false
+	_room_operation_ids_requested = false
+	_room_operation_ids_negotiated = false
 	# Reconnect dials keep their budget until a room baseline arrives.
 	_reconnect_timer_running = false
 	_reset_session()
@@ -795,6 +848,7 @@ func _send_authenticate() -> Error:
 		protocol_version = _config.protocol_version
 	var requested_capabilities := _config.requested_capabilities
 	_addressed_binary_requested = ADDRESSED_BINARY_GAME_DATA_CAPABILITY in requested_capabilities
+	_room_operation_ids_requested = ROOM_OPERATION_IDS_CAPABILITY in requested_capabilities
 	var envelope := SFMessagesScript.authenticate(
 		_config.app_id,
 		_optional_string(_config.sdk_version),
@@ -982,6 +1036,11 @@ func _handle_event(event: SFTypesScript.DecodedEvent) -> void:
 					and SFBinaryGameDataScript.supports_encoding(_negotiated_game_data_format())
 					and ADDRESSED_BINARY_GAME_DATA_CAPABILITY in info.capabilities
 				)
+				_room_operation_ids_negotiated = (
+					_room_operation_ids_requested
+					and info.protocol_version >= 3
+					and ROOM_OPERATION_IDS_CAPABILITY in info.capabilities
+				)
 				protocol_info.emit(info)
 		&"authentication_error":
 			_session_state = SessionState.UNAUTHENTICATED
@@ -1001,10 +1060,8 @@ func _handle_event(event: SFTypesScript.DecodedEvent) -> void:
 				return
 			# Every RoomJoined replaces the baseline, including duplicates (#107).
 			var info: SFTypesScript.RoomJoinedInfo = event.args[0]
+			_reset_room_plan()
 			_apply_room_info(info)
-			# Rust `set_room` invalidates the prior plan's send gate (#330).
-			_session_plan_seen = false
-			_session_plan_generation = ""
 			_session_state = _session_state_for_lobby(_lobby_state)
 			_auto_reconnect_attempts = 0
 			room_joined.emit(info)
@@ -1091,6 +1148,10 @@ func _handle_event(event: SFTypesScript.DecodedEvent) -> void:
 				var plan: SFSessionTypesScript.SessionPlanInfo = event.args[0]
 				_session_plan_seen = true
 				_session_plan_generation = plan.generation
+				_session_plan_is_relay = (
+					plan.topology == SFSessionTypesScript.Topology.RELAY
+					and plan.transport == SFSessionTypesScript.TransportKind.RELAY
+				)
 			session_plan.emit(event.args[0])
 		&"peer_transport_status":
 			peer_transport_status.emit(event.args[0], event.args[1], event.args[2])
@@ -1099,7 +1160,8 @@ func _handle_event(event: SFTypesScript.DecodedEvent) -> void:
 		&"delivery_report":
 			delivery_report.emit(event.args[0])
 		&"room_operation_result":
-			room_operation_result.emit(event.args[0])
+			var result: SFSessionTypesScript.RoomOperationResultInfo = event.args[0]
+			_handle_room_operation_result(result)
 		&"reconnected":
 			# Duplicates would replay game events twice (#71, #24).
 			# Only a directed reconnect handshake permits this baseline (#82).
@@ -1115,10 +1177,9 @@ func _handle_event(event: SFTypesScript.DecodedEvent) -> void:
 			_reconnected_seen = true
 			_reset_heartbeat()
 			var info: SFTypesScript.RoomJoinedInfo = event.args[0]
-			_apply_room_info(info)
 			# Replayed plans stay informational; sends require a fresh live plan.
-			_session_plan_seen = false
-			_session_plan_generation = ""
+			_reset_room_plan()
+			_apply_room_info(info)
 			_session_state = _session_state_for_lobby(_lobby_state)
 			_clear_reconnect_credentials()
 			_auto_reconnect_attempts = 0
@@ -1143,9 +1204,8 @@ func _handle_event(event: SFTypesScript.DecodedEvent) -> void:
 			# Mirror of `room_joined`: no duplicate latch; every
 			# SpectatorJoined is an authoritative baseline (issue #107).
 			var info: SFTypesScript.SpectatorJoinedInfo = event.args[0]
+			_reset_room_plan()
 			_apply_spectator_info(info)
-			_session_plan_seen = false
-			_session_plan_generation = ""
 			_session_state = SessionState.SPECTATING
 			spectator_joined.emit(info)
 		&"spectator_join_failed":
@@ -1176,6 +1236,28 @@ func _handle_event(event: SFTypesScript.DecodedEvent) -> void:
 			_emit_protocol_error("client has no handler for decoded event %s" % event.type_name)
 
 
+func _handle_room_operation_result(result: SFSessionTypesScript.RoomOperationResultInfo) -> void:
+	var operation_id := result.operation_id
+	var promotion: SFSessionTypesScript.RoomOperationResultInfo = null
+	if (
+		not _dispatching_mesh_promotion_result
+		and operation_id == _pending_mesh_promotion_id
+		and result.result_type in ["SessionPromoted", "OperationFailed"]
+	):
+		_dispatching_mesh_promotion_result = true
+		promotion = SFSessionTypesScript.make_room_operation_result(result.to_dict())
+	room_operation_result.emit(result)
+	# Generic listeners may retire the room, or scoped listeners may submit a new request.
+	if (
+		promotion != null
+		and operation_id == _pending_mesh_promotion_id
+		and is_connected_to_server()
+	):
+		_dispatching_mesh_promotion_result = false
+		_pending_mesh_promotion_id = ""
+		mesh_promotion_result.emit(promotion)
+
+
 func _guard_player_send(action: String) -> Error:
 	var guard := _guard_session_send(action)
 	if guard == OK and _session_state == SessionState.SPECTATING:
@@ -1194,7 +1276,7 @@ func _guard_session_send(action: String) -> Error:
 	return OK
 
 
-func _send_envelope(envelope: Dictionary, action: String) -> Error:
+func _send_envelope(envelope: Dictionary, action: String, report_pressure := true) -> Error:
 	if not SFMessagesScript.is_valid_message(envelope):
 		_emit_protocol_error("%s: %s" % [action, SFMessagesScript.validation_error(envelope)])
 		return ERR_INVALID_DATA
@@ -1203,7 +1285,7 @@ func _send_envelope(envelope: Dictionary, action: String) -> Error:
 		# down mid-dispatch, e.g. from a `connected` signal handler.
 		_emit_protocol_error("%s requires a connected transport" % action)
 		return ERR_UNCONFIGURED
-	if _over_outbound_buffer_cap(action):
+	if _over_outbound_buffer_cap(action, report_pressure):
 		return ERR_BUSY
 	# Reject unrepresentable nested Variants before sending an empty frame.
 	var wire := SFMessagesScript.encode(envelope)
@@ -1222,16 +1304,17 @@ func _send_envelope(envelope: Dictionary, action: String) -> Error:
 	return _report_send_error(transport.send_text(wire), action)
 
 
-func _over_outbound_buffer_cap(action: String) -> bool:
+func _over_outbound_buffer_cap(action: String, report_pressure := true) -> bool:
 	var buffered: int = transport.get_buffered_amount()
 	if buffered <= _config.max_buffered_bytes:
 		return false
-	_emit_protocol_error(
-		(
-			"transport backpressure: %d buffered bytes exceeds cap %d; %s dropped"
-			% [buffered, _config.max_buffered_bytes, action]
+	if report_pressure:
+		_emit_protocol_error(
+			(
+				"transport backpressure: %d buffered bytes exceeds cap %d; %s dropped"
+				% [buffered, _config.max_buffered_bytes, action]
+			)
 		)
-	)
 	return true
 
 
@@ -1291,9 +1374,15 @@ func _clear_room_state() -> void:
 	_player_reconnects.clear()
 	_departed_player_epochs.clear()
 	_spectators = []
-	# Plans are room-scoped (issue #120): the plan gate dies with the room.
+	_reset_room_plan()
+
+
+func _reset_room_plan() -> void:
 	_session_plan_seen = false
 	_session_plan_generation = ""
+	_session_plan_is_relay = false
+	_pending_mesh_promotion_id = ""
+	_dispatching_mesh_promotion_result = false
 
 
 func _bound_roster(roster: Array, label: String) -> void:
