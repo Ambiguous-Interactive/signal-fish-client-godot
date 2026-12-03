@@ -1,5 +1,5 @@
 class_name SignalFishClient
-extends Node
+extends "res://addons/signal_fish/sf_client_state.gd"
 
 ## GDScript Signal Fish client. Configure with [SignalFishConfig] and use typed
 ## methods and event signals. Drive [method poll] or enable
@@ -73,25 +73,6 @@ signal delivery_report(report: SFSessionTypesScript.DeliveryReportInfo)
 ## room operations yet, so any result is unsolicited and surfaced verbatim.
 signal room_operation_result(result: SFSessionTypesScript.RoomOperationResultInfo)
 
-enum ConnectionState {
-	DISCONNECTED,  # idle, no transport
-	CONNECTING,  # transport dialing
-	CONNECTED,  # transport open
-	CLOSING,  # close requested; polling until the close frame arrives
-	CLOSED,  # a transport close frame was observed
-	FAILED,  # client abstraction for unrecoverable open/send/protocol errors
-}
-
-enum SessionState {
-	UNAUTHENTICATED,
-	AUTHENTICATING,
-	AUTHENTICATED,
-	IN_ROOM_WAITING,
-	IN_ROOM_LOBBY,
-	IN_ROOM_FINALIZED,
-	SPECTATING,
-}
-
 const SFEventsScript = preload("res://addons/signal_fish/protocol/sf_events.gd")
 const SFErrorCodesScript = preload("res://addons/signal_fish/protocol/sf_error_codes.gd")
 const SFLogScript = preload("res://addons/signal_fish/protocol/sf_log.gd")
@@ -101,7 +82,6 @@ const SFGameDataFormatScript = preload("res://addons/signal_fish/protocol/sf_gam
 const SFDiagnosticsScript = preload("res://addons/signal_fish/protocol/sf_diagnostics.gd")
 const SFTransportScript = preload("res://addons/signal_fish/transport/sf_transport.gd")
 const SFTypeUtils = preload("res://addons/signal_fish/protocol/sf_type_utils.gd")
-const SFTypesScript = preload("res://addons/signal_fish/protocol/sf_types.gd")
 const SFSessionTypesScript = preload("res://addons/signal_fish/protocol/sf_session_types.gd")
 const SFWebSocketTransportScript = preload(
 	"res://addons/signal_fish/transport/sf_websocket_transport.gd"
@@ -142,20 +122,11 @@ const _PLAYER_ROOM_STATES: Array[SessionState] = [
 var transport: SFTransportScript = null
 
 var _config: SignalFishConfigScript = null
-var _connection_state: ConnectionState = ConnectionState.DISCONNECTED
-var _session_state: SessionState = SessionState.UNAUTHENTICATED
 var _secrets: PackedStringArray = PackedStringArray()
 var _pinned_secrets := 0
-var _player_id := ""
-var _room_id := ""
-var _room_code := ""
-var _supports_authority := false
-var _lobby_state: int = SFTypesScript.LobbyState.UNKNOWN
-var _players: Array[SFTypesScript.PlayerInfo] = []
 var _player_epochs: Dictionary = {}
 var _player_reconnects: Dictionary = {}
 var _departed_player_epochs: Dictionary = {}
-var _spectators: Array[SFTypesScript.SpectatorInfo] = []
 # Credentials for the in-flight reconnect dial (sent on transport open instead
 # of Authenticate). Empty auth_token = the next open authenticates normally.
 var _reconnect_player_id := ""
@@ -217,7 +188,6 @@ var _effective_game_data_format: int = SFTypesScript.GameDataEncoding.UNKNOWN
 # server actually picked, not the one the config requested.
 var _negotiated_protocol_version := 0
 var _addressed_binary_requested := false
-var _addressed_binary_negotiated := false
 # Latest authoritative session plan. Sends gated on it mirror the rust
 # client's ensure_v3 + SessionPlanUnavailable + stale-generation refusals:
 # the server relays signals verbatim but refuses generation-less frames at
@@ -376,70 +346,6 @@ func close(code := 1000, reason := "") -> Error:
 			return OK
 		_:
 			return OK
-
-
-func is_connected_to_server() -> bool:
-	return _connection_state == ConnectionState.CONNECTED
-
-
-func is_authenticated() -> bool:
-	return not _session_state in [SessionState.UNAUTHENTICATED, SessionState.AUTHENTICATING]
-
-
-## Whether the current connection negotiated addressed binary game data.
-func has_addressed_binary_game_data() -> bool:
-	return _connection_state == ConnectionState.CONNECTED and _addressed_binary_negotiated
-
-
-func get_connection_state() -> ConnectionState:
-	return _connection_state
-
-
-func get_session_state() -> SessionState:
-	return _session_state
-
-
-func get_player_id() -> String:
-	return _player_id
-
-
-func get_room_id() -> String:
-	return _room_id
-
-
-func get_room_code() -> String:
-	return _room_code
-
-
-func get_lobby_state() -> int:
-	return _lobby_state
-
-
-## Returns a roster snapshot. Later authority changes replace entries, so
-## earlier snapshots keep their values (issues #87 and #147).
-func get_players() -> Array[SFTypesScript.PlayerInfo]:
-	return _players.duplicate()
-
-
-func get_spectators() -> Array[SFTypesScript.SpectatorInfo]:
-	return _spectators.duplicate()
-
-
-## Current authority player id, or "" while no player holds authority.
-## Derived from the cached roster (issue #147), so it stays in step with
-## [signal authority_changed] exactly like [method get_players] does.
-func get_authority_player() -> String:
-	for player: SFTypesScript.PlayerInfo in _players:
-		if player.is_authority:
-			return player.id
-	return ""
-
-
-## Whether the latest room baseline reports an authority holder slot
-## (issue #338). False while no room is joined; stays in step with
-## [signal room_joined] exactly like [method get_players] does.
-func get_supports_authority() -> bool:
-	return _supports_authority
 
 
 func get_buffered_amount() -> int:
