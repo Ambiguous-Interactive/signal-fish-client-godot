@@ -43,6 +43,7 @@ REQUIRED_ARCHIVE_FILES = frozenset(
         "addons/signal_fish/protocol/sf_session_types.gd",
         "addons/signal_fish/protocol/sf_type_utils.gd",
         "addons/signal_fish/protocol/sf_types.gd",
+        "addons/signal_fish/sf_client_state.gd",
         "addons/signal_fish/signal_fish_client.gd",
         "addons/signal_fish/signal_fish_config.gd",
         "addons/signal_fish/transport/sf_transport.gd",
