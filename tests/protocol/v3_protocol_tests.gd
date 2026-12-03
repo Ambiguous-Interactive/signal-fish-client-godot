@@ -176,9 +176,7 @@ func _test_v3_advisory_events() -> void:
 	_done()
 
 
-## RoomOperationResult decode contracts: the closed 15-variant set, the
-## canonical operation-id gate, and per-variant payload refusals. The client
-## never issues operations yet, so results only ever decode and surface.
+## RoomOperationResult decode contracts: canonical operation IDs and variant payloads.
 func _test_v3_room_operation_results() -> void:
 	var room_left := SFEventsScript.decode_text(
 		(
@@ -197,6 +195,7 @@ func _test_v3_room_operation_results() -> void:
 		"AuthorityTransferred": {"player_id": "10000000-0000-0000-0000-000000000001"},
 		"RoomCodeRegenerated": {"room_code": "USE4XP"},
 		"RoomAccessUpdated": {"requires_password": true},
+		"SessionPromoted": {"generation": "40000000-0000-0000-0000-000000000002"},
 		"RoomJoinFailed": {"reason": "room is full"},
 		"SpectatorJoinFailed": {"reason": "room is full"},
 		"OperationFailed": {"reason": "room is closed"},
@@ -272,6 +271,9 @@ func _test_v3_room_operation_results() -> void:
 		},
 		"code variant empty code": {"type": "RoomCodeRegenerated", "data": {"room_code": ""}},
 		"access variant without flag": {"type": "RoomAccessUpdated", "data": {}},
+		"promotion variant without generation": {"type": "SessionPromoted", "data": {}},
+		"promotion variant with bad generation":
+		{"type": "SessionPromoted", "data": {"generation": "stale"}},
 		"failure variant without reason": {"type": "OperationFailed", "data": {}},
 		"reconnection variant without code":
 		{

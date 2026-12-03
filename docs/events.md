@@ -119,6 +119,7 @@ peer_transport_status(peer_id, transport, connected)
 going_away(deadline_ms, retry_after_secs)
 delivery_report(report)
 room_operation_result(result)
+mesh_promotion_result(result)
 ```
 
 These signals only fire when `SignalFishConfig.protocol_version` is
@@ -131,9 +132,14 @@ alias endpoints, including IPv4-mapped IPv6 forms. A rejected plan emits
 targets keep their exact spelling.
 
 `going_away` is a best-effort drain advisory; the close that follows stays
-authoritative. `delivery_report` and `room_operation_result` are surfaced
-verbatim; the client never acts on them. `retry_after_secs` is `-1` when
-the server sends no hint.
+authoritative. `retry_after_secs` is `-1` when the server sends no hint.
+`delivery_report` and `room_operation_result` are surfaced verbatim.
+
+`mesh_promotion_result` matches one pending `promote_to_mesh()` request in
+the current room. `result.result_type` is `SessionPromoted` with
+`result.data.generation`, or `OperationFailed` with `result.data.reason`
+and an optional `result.data.error_code`. Follow `session_plan` for the
+authoritative plan.
 
 ## Typed payloads and sentinels
 

@@ -711,6 +711,10 @@ static func _validate_room_operation_result_payload(
 			if not _has_bool(data, "requires_password"):
 				return "requires_password must be a bool"
 			return ""
+		"SessionPromoted":
+			if not SFTypeUtils.is_canonical_uuid_text(data.get("generation")):
+				return "generation must be a lowercase hyphenated UUID"
+			return ""
 		"RoomJoinFailed", "SpectatorJoinFailed", "OperationFailed":
 			if not _has_string(data, "reason"):
 				return "requires string reason"
