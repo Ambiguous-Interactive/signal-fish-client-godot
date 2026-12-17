@@ -53,6 +53,7 @@ func run_all() -> void:
 		_test_the_stream_needs_every_member,
 		_test_small_payloads_skip_the_stream,
 		_test_the_stream_limit_falls_back,
+		_test_the_stream_limit_uses_the_portable_bound,
 		_test_resets_follow_joins_requests_and_errors,
 		_test_unsent_stream_bodies_reset_the_stream,
 		_test_inbound_stream_frames_decode,
@@ -172,6 +173,42 @@ func _test_the_stream_limit_falls_back() -> void:
 	_assert_frame(fake, 2, NONE, -1, "incompressible bytes above the limit go plain")
 	client.send_game_data_binary(_compressible(500))
 	_assert_frame(fake, 3, STREAM, 1, "a reset after the plain send")
+	client.free()
+	_done()
+
+
+func _test_the_stream_limit_uses_the_portable_bound() -> void:
+	if not _native:
+		_done()
+		return
+	# 65,534 - 12 = 65,522 bytes, less 255 + 128: 65,139 bytes. A larger
+	# frame cap or payload cap does not raise the limit.
+	var config := _config([COMPACT])
+	config.max_outbound_frame_bytes = 262144
+	var limits := [{"encoding": "message_pack", "max_bytes": 262144}]
+	var client := _stream_room([0, 1], config, {"game_data_limits": limits})
+	var fake: FakeTransport = client.transport
+	client.send_game_data_binary(_compressible(65140))
+	_assert_frame(fake, 0, ZSTD, -1, "65,140 bytes use zstd")
+	client.send_game_data_binary(_compressible(65139))
+	_assert_frame(fake, 1, STREAM, 1, "65,139 bytes use the stream")
+	_assert_equal(_compressible(65139), _decode_sent(_stream(), fake, 1), "the frame decodes")
+	client.free()
+	client = _stream_room([0, 1])
+	fake = client.transport
+	client.send_game_data_binary(_compressible(65140))
+	_assert_frame(fake, 0, ZSTD, -1, "65,140 bytes use zstd with the default caps")
+	client.free()
+	# A payload cap of 128 bytes gives a limit of 0: no stream and no batch.
+	config = _config([COMPACT])
+	config.game_data_batching = PER_TICK
+	limits = [{"encoding": "message_pack", "max_bytes": 128}]
+	client = _stream_room([0, 1], config, {"game_data_limits": limits})
+	fake = client.transport
+	client.send_game_data_binary(_compressible(100))
+	client.send_game_data_binary(_compressible(100))
+	_assert_equal(2, fake.sent_binary.size(), "each send goes at once")
+	_assert_frame(fake, 0, ZSTD, -1, "no stream")
 	client.free()
 	_done()
 

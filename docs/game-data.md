@@ -221,9 +221,11 @@ With the extension:
 - A reliable broadcast uses `zstd_stream` when every other member lists
   it and uses the same format. `latest`, `volatile` and addressed sends
   use `zstd` as before.
-- A payload below 16 bytes goes plain. A payload above the server's
-  payload cap less a margin goes as `zstd` or plain. Once encoded, a
-  stream body always goes out, also when it does not shrink.
+- A payload below 16 bytes goes plain. A payload above the batch limit
+  (see [Batching](#batching)) goes as `zstd` or plain: by default that is
+  65,139 bytes, and a larger frame cap or payload cap does not raise it.
+  Once encoded, a stream body always goes out, also when it does not
+  shrink.
 - A batch on the stream is always one frame.
 - The stream resets after your join, after a member with codecs joins or
   reconnects, after a resync request, after any server error, after a
@@ -270,9 +272,11 @@ client.flush_game_data()  # send what waits
   and `close` send the batch first, so the server gets your calls in order.
 - The client batches only when the room selects a codec. Otherwise each
   send goes at once.
-- A batch stays below the server's payload cap for the format (64 KiB when
-  `ProtocolInfo` names none) less a margin, below 1 MiB, and at 4,096
-  messages or fewer.
+- The batch limit is the server's payload cap for the format (64 KiB when
+  `ProtocolInfo` names none), at most 65,522 bytes, less a margin of 1/256
+  and 128 bytes: 65,139 bytes by default. A batch stays within it, below
+  1 MiB, and at 4,096 messages or fewer. When the limit is 0 or less, the
+  client does not batch.
 - A batch frame is at most 65,534 bytes, also when you raise
   `max_outbound_frame_bytes`. Godot's `WebSocketPeer` keeps a 65,535-byte
   outbound buffer by default, so it cannot send a larger frame.

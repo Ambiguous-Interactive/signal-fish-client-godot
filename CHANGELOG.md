@@ -31,8 +31,9 @@ released version.
 
 - Optional native `zstd_stream`: a Rust GDExtension in `native/` adds the
   `SignalFishZstdStream` class. With it installed, reliable broadcasts use
-  `zstd_stream` when every other room member decodes it. The addon works as
-  before without it (#601).
+  `zstd_stream` when every other room member decodes it. A stream payload
+  has the same size limit as a batch. The addon works as before without it
+  (#601).
 
 - Request Mesh + WebRTC for a finalized relay room and observe success or refusal.
 

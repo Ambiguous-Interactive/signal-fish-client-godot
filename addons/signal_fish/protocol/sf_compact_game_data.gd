@@ -405,21 +405,15 @@ func _index_error(event: SFTypesScript.DecodedEvent) -> String:
 
 
 ## The limits of one batch in [param encoding], or an empty dictionary when
-## batching does not apply: it is off, or the connection has no codec. The
-## codec body cap is the server's payload cap, and the frame bound less the
-## largest client header. The frame bound is [constant PORTABLE_MAX_FRAME],
-## or [member frame_cap] when it is smaller. The decoded body stays below the
-## codec body cap less a margin for the codec, so the server never refuses
-## the frame as too large and every transport can send it.
+## batching does not apply: it is off, the connection has no codec, or the
+## codec limit is not positive. The decoded body stays within
+## [method _stream_limit].
 func _batch_limits(encoding: int) -> Dictionary:
 	if batch.mode == SignalFishConfigScript.GameDataBatching.OFF or not codecs.negotiated():
 		return {}
-	var header := (
-		SFCompactFramesScript.CLIENT_ENVELOPE_MAX_LEN + SFCompactFramesScript.CODEC_SECTION_MAX_LEN
-	)
-	var frame_body_cap := mini(frame_cap, PORTABLE_MAX_FRAME) - header
-	var body_cap := mini(codecs.payload_limit(encoding, DEFAULT_PAYLOAD_CAP), frame_body_cap)
-	var max_body := mini(body_cap - (floori(body_cap / 256.0) + 128), codecs.encode_cap())
+	var max_body := mini(_stream_limit(encoding), codecs.encode_cap())
+	if max_body <= 0:
+		return {}
 	var max_messages := SFGameDataCodecsScript.MAX_BATCH_MESSAGES
 	if batch.mode == SignalFishConfigScript.GameDataBatching.WINDOW:
 		max_body = mini(max_body, batch.max_bytes)
@@ -428,11 +422,20 @@ func _batch_limits(encoding: int) -> Dictionary:
 
 
 ## The largest payload, or decoded batch body, that a codec may expand in
-## [param encoding]: the server's payload cap less a margin for zstd's
-## worst case, so the frame always fits the cap.
+## [param encoding]: a `zstd_stream` payload, or a batch. The codec body cap
+## is the server's payload cap for the format, and the frame bound less the
+## largest client header. The frame bound is [constant PORTABLE_MAX_FRAME],
+## or [member frame_cap] when it is smaller. The limit is that cap less a
+## margin for the codec, so the server never refuses the frame as too large
+## and every transport can send it. A limit of 0 or less allows no stream
+## payload and no batch. The Rust SDK uses the same limit.
 func _stream_limit(encoding: int) -> int:
-	var server_cap := mini(codecs.payload_limit(encoding, DEFAULT_PAYLOAD_CAP), frame_cap)
-	return server_cap - (floori(server_cap / 256.0) + 128)
+	var header := (
+		SFCompactFramesScript.CLIENT_ENVELOPE_MAX_LEN + SFCompactFramesScript.CODEC_SECTION_MAX_LEN
+	)
+	var frame_body_cap := mini(frame_cap, PORTABLE_MAX_FRAME) - header
+	var body_cap := mini(codecs.payload_limit(encoding, DEFAULT_PAYLOAD_CAP), frame_body_cap)
+	return body_cap - (floori(body_cap / 256.0) + 128)
 
 
 ## The batch frame of the held [param messages], or an empty dictionary to
