@@ -70,7 +70,9 @@ func add(
 		key = send_key
 		target = send_target
 		age_sec = 0.0
-	messages.append(bytes)
+	# Godot passes a packed array by reference. A copy keeps the held message
+	# when the caller changes its buffer before the flush.
+	messages.append(bytes.duplicate())
 	body_length += framed_length
 
 

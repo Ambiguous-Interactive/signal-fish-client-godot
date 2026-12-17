@@ -67,6 +67,7 @@ func run_all() -> void:
 		_test_resync_requests_are_ignored,
 		_test_batching_is_off_by_default,
 		_test_per_tick_batch_flushes_at_the_end_of_the_frame,
+		_test_a_reused_buffer_keeps_each_held_message,
 		_test_any_other_command_flushes_first,
 		_test_another_class_or_key_flushes_first,
 		_test_flush_sends_now,
@@ -551,6 +552,25 @@ func _test_per_tick_batch_flushes_at_the_end_of_the_frame() -> void:
 	_assert_equal(messages, _batch_messages(fake.sent_binary[0]), "messages in order")
 	client._end_game_data_tick()
 	_assert_equal(1, fake.sent_binary.size(), "an empty flush sends nothing")
+	client.free()
+	_done()
+
+
+func _test_a_reused_buffer_keeps_each_held_message() -> void:
+	var client := _batching_room(PER_TICK)
+	var fake: FakeTransport = client.transport
+	# The application writes each message into one buffer.
+	var buffer := _compressible(100)
+	var first := buffer.duplicate()
+	client.send_game_data_binary(buffer)
+	buffer.resize(0)
+	buffer.append_array(_random(70))
+	var second := buffer.duplicate()
+	client.send_game_data_binary(buffer)
+	buffer.fill(0)
+	client._end_game_data_tick()
+	_assert_equal(1, fake.sent_binary.size(), "one batch frame")
+	_assert_equal([first, second], _batch_messages(fake.sent_binary[0]), "each message as sent")
 	client.free()
 	_done()
 
