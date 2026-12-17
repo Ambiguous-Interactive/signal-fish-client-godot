@@ -469,8 +469,11 @@ func _test_a_report_past_the_range_bound_is_dropped() -> void:
 	_assert_equal([], errors, "no violation up to the bound")
 	fake.inject_server_message({"type": "DeliveryReport", "data": _report(PLAYER_B, 1, 5000, 5000)})
 	_assert_equal(4, reports.size(), "the report past the bound is dropped")
-	_assert_contains(errors, "would exceed the 1024 pending-range bound", "bound violation")
+	_assert_contains(errors, "pending ranges, above the bound of 1024", "bound violation")
 	_assert_equal(1024, client._compact.table.pending_ranges(), "the dropped report kept state")
+	fake.inject_server_message({"type": "DeliveryReport", "data": _report(PLAYER_B, 1, 1, 1)})
+	_assert_equal(5, reports.size(), "a report that fills the hole applies at the bound")
+	_assert_equal(1023, client._compact.table.pending_ranges(), "seq 1 absorbs the range at 2")
 	client.free()
 	_done()
 

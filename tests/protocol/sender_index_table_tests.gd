@@ -284,12 +284,19 @@ func _test_a_report_past_the_range_bound_is_refused() -> void:
 	var extra := _gaps([[PLAYER_A, 1, 5000, 5000]])
 	_assert_equal(
 		(
-			"lifecycle violation: DeliveryReport would exceed the 1024 pending-range bound"
-			+ " (1024 pending plus 1 new)"
+			"lifecycle violation: DeliveryReport would leave 1025 pending ranges, above"
+			+ " the bound of 1024"
 		),
 		table.report_error(extra),
 		"report past the bound"
 	)
+	var merging := _gaps([[PLAYER_A, 1, 2049, 2049]])
+	_assert_equal("", table.report_error(merging), "a gap that extends a range adds none")
+	var filling := _gaps([[PLAYER_A, 1, 1, 1], [PLAYER_A, 1, 5000, 5000]])
+	_assert_equal(
+		"", table.report_error(filling), "a report that fills the hole shrinks the ranges"
+	)
+	_assert_equal(Table.MAX_PENDING_RANGES, table.pending_ranges(), "the check changes nothing")
 	var far := table.resolve(3, 6000, true)
 	_assert_equal(false, far["ok"], "a frame that needs a new range is refused when full")
 	_assert_contains(str(far.get("error")), "pending-range bound is full", "frame refusal text")

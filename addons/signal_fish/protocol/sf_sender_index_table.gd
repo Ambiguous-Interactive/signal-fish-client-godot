@@ -166,17 +166,33 @@ func leave(data: Dictionary) -> void:
 
 
 ## Checks one [code]DeliveryReport[/code] before it applies: the ranges
-## it can leave pending must fit [constant MAX_PENDING_RANGES]. Returns ""
-## when valid.
+## still pending after it must fit [constant MAX_PENDING_RANGES]. The check
+## applies the gaps to copies, so a report that fills a hole and absorbs
+## ranges passes even at the bound. Returns "" when valid.
 func report_error(gaps: Array[SFSessionTypesScript.DeliveryGapInfo]) -> String:
 	var pending := pending_ranges()
-	if pending + gaps.size() > MAX_PENDING_RANGES:
+	var copies := {}
+	for gap: SFSessionTypesScript.DeliveryGapInfo in gaps:
+		for index: int in _player_indexes(gap.from_player):
+			var entry: _Entry = _entries[index]
+			if entry.epoch != gap.epoch or gap.from_seq > gap.to_seq:
+				continue
+			if not copies.has(index):
+				copies[index] = entry.copy()
+			var copy: _Entry = copies[index]
+			copy.cover(gap.from_seq, gap.to_seq)
+	var projected := pending
+	for index: int in copies:
+		var entry: _Entry = _entries[index]
+		var copy: _Entry = copies[index]
+		projected += copy.pending_ranges() - entry.pending_ranges()
+	if projected > MAX_PENDING_RANGES:
 		return (
 			(
-				"lifecycle violation: DeliveryReport would exceed the %d pending-range bound"
-				+ " (%d pending plus %d new)"
+				"lifecycle violation: DeliveryReport would leave %d pending ranges, above"
+				+ " the bound of %d"
 			)
-			% [MAX_PENDING_RANGES, pending, gaps.size()]
+			% [projected, MAX_PENDING_RANGES]
 		)
 	return ""
 
@@ -406,6 +422,14 @@ class _Entry:
 
 	func pending_ranges() -> int:
 		return _from.size()
+
+	## A copy of the coverage state, for a check that must not change it.
+	func copy() -> _Entry:
+		var twin := _Entry.new()
+		twin.cursor = cursor
+		twin._from = _from.duplicate()
+		twin._to = _to.duplicate()
+		return twin
 
 	## Whether covering [param seq] adds a pending range.
 	func needs_range(seq: int) -> bool:
