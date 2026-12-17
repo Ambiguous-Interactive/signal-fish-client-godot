@@ -360,7 +360,11 @@ func close(code := 1000, reason := "") -> Error:
 			transport.close(code, reason)
 			return OK
 		ConnectionState.CONNECTED:
+			var open_transport := transport
 			flush_game_data()
+			if transport != open_transport:
+				# A failed flush ended the session, so it is closed already.
+				return OK
 			_connection_state = ConnectionState.CLOSING
 			_reset_heartbeat()
 			transport.close(code, reason)
@@ -444,7 +448,11 @@ func send_game_data_binary_to(
 ## flushes it first, so the wire keeps the call order.
 func flush_game_data() -> Error:
 	var result := OK
+	var sent_on := transport
 	for item: Dictionary in _compact.flush_batch():
+		# A failed send can end the session, and the batch with it.
+		if transport == null or transport != sent_on:
+			return result if result != OK else ERR_UNCONFIGURED
 		var error := _send_compact_item(item, "flush_game_data")
 		result = error if error != OK else result
 	return result
@@ -503,9 +511,14 @@ func _send_binary_frame(
 		)
 		return _send_compact_item({"frame": frame}, action)
 	var result := OK
+	var sent_on := transport
 	for item: Dictionary in _compact.queue(bytes, format, delivery_class, key, recipient, flush):
+		if transport != sent_on:
+			return ERR_UNCONFIGURED  # A failed send ended the session.
 		var error := _send_compact_item(item, action)
 		result = error if item.has("own") else result
+	if transport != sent_on:
+		return result if result != OK else ERR_UNCONFIGURED
 	if _compact.holds_tick_batch() and not _tick_flush_queued:
 		# The end of this engine step: the engine runs deferred calls after
 		# the physics step and after the process step.
@@ -1402,7 +1415,12 @@ func _send_envelope(envelope: Dictionary, action: String, report_pressure := tru
 		# down mid-dispatch, e.g. from a `connected` signal handler.
 		_emit_protocol_error("%s requires a connected transport" % action)
 		return ERR_UNCONFIGURED
+	var sent_on := transport
 	flush_game_data()
+	if transport != sent_on:
+		# A failed flush ended the session before this message.
+		_emit_protocol_error("%s requires a connected transport" % action)
+		return ERR_UNCONFIGURED
 	if _over_outbound_buffer_cap(action, report_pressure):
 		return ERR_BUSY
 	# Reject unrepresentable nested Variants before sending an empty frame.

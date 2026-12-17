@@ -76,6 +76,8 @@ func run_all() -> void:
 		_test_batch_falls_back_to_single_frames,
 		_test_batch_respects_the_server_cap,
 		_test_batch_frames_fit_the_portable_bound,
+		_test_a_failed_flush_in_close_ends_the_session,
+		_test_a_command_after_a_failed_flush_returns_an_error,
 		_test_batch_is_dropped_when_the_room_ends,
 	]
 	CompletionGuard.drive(self, cases, _failures)
@@ -737,6 +739,45 @@ func _test_batch_frames_fit_the_portable_bound() -> void:
 	_assert_equal(true, largest <= 65534, "largest frame %d is within 65,534 bytes" % largest)
 	_assert_equal(messages, _sent_messages(fake), "every message once, in order")
 	client.free()
+	_done()
+
+
+func _test_a_failed_flush_in_close_ends_the_session() -> void:
+	var client := _batching_room(PER_TICK)
+	var fake: FakeTransport = client.transport
+	client.send_game_data_binary(_compressible(100))
+	fake.fail_on_send = true
+	_assert_equal(OK, client.close(), "close")
+	var ended := [ClientScript.ConnectionState.CLOSED, ClientScript.ConnectionState.FAILED]
+	_assert_equal(true, client._connection_state in ended, "the session ended")
+	_assert_equal(null, client.transport, "no transport stays")
+	var fresh := FakeTransport.new()
+	client.transport = fresh
+	_assert_equal(OK, client.connect_to_server("ws://example.test/socket"), "a new dial")
+	fresh.inject_open()
+	_assert_equal(1, fresh.sent_text.size(), "the new dial authenticates")
+	client.free()
+	_done()
+
+
+func _test_a_command_after_a_failed_flush_returns_an_error() -> void:
+	var client := _batching_room(PER_TICK)
+	var fake: FakeTransport = client.transport
+	var errors := _errors(client)
+	client.send_game_data_binary(_compressible(100))
+	fake.fail_on_send = true
+	_assert_equal(ERR_UNCONFIGURED, client.ping(), "the command that flushes")
+	_assert_contains(errors, "ping requires a connected transport", "the refusal")
+	_assert_equal(true, client.ping() != OK, "a later command")
+	client.free()
+	# A send of another class flushes the held batch first.
+	var other := _batching_room(PER_TICK)
+	var other_fake: FakeTransport = other.transport
+	other.send_game_data_binary(_compressible(100))
+	other_fake.fail_on_send = true
+	var sent := other.send_game_data_binary(_compressible(100), LATEST, 7)
+	_assert_equal(true, sent != OK, "the send after a failed flush")
+	other.free()
 	_done()
 
 
