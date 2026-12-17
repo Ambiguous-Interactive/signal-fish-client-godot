@@ -100,7 +100,7 @@ methods; `Authenticate` is sent automatically when the socket opens.
 func join_room(params: JoinRoomParams) -> Error
 func leave_room() -> Error
 func send_game_data(data) -> Error
-func send_game_data_binary(bytes: PackedByteArray) -> Error
+func send_game_data_binary(bytes: PackedByteArray, delivery_class := RELIABLE, key := 0) -> Error
 func set_ready() -> Error
 func start_game() -> Error
 func request_authority(become_authority: bool) -> Error

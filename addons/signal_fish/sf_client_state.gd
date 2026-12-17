@@ -22,6 +22,7 @@ enum SessionState {
 }
 
 const SFTypesScript = preload("res://addons/signal_fish/protocol/sf_types.gd")
+const SFCompactGameDataScript = preload("res://addons/signal_fish/protocol/sf_compact_game_data.gd")
 
 var _connection_state: ConnectionState = ConnectionState.DISCONNECTED
 var _session_state: SessionState = SessionState.UNAUTHENTICATED
@@ -33,6 +34,7 @@ var _lobby_state: int = SFTypesScript.LobbyState.UNKNOWN
 var _players: Array[SFTypesScript.PlayerInfo] = []
 var _spectators: Array[SFTypesScript.SpectatorInfo] = []
 var _addressed_binary_negotiated := false
+var _compact := SFCompactGameDataScript.new()
 
 
 func is_connected_to_server() -> bool:
@@ -46,6 +48,11 @@ func is_authenticated() -> bool:
 ## Whether the current connection negotiated addressed binary game data.
 func has_addressed_binary_game_data() -> bool:
 	return _connection_state == ConnectionState.CONNECTED and _addressed_binary_negotiated
+
+
+## Whether the current connection negotiated compact game-data frames.
+func has_compact_game_data() -> bool:
+	return _connection_state == ConnectionState.CONNECTED and _compact.negotiated
 
 
 func get_connection_state() -> ConnectionState:
