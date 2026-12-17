@@ -62,6 +62,8 @@ func run_all() -> void:
 		_test_an_ended_incarnation_starts_no_recovery,
 		_test_a_replayed_stream_frame_is_refused,
 		_test_stream_batches_are_always_kept,
+		_test_a_busy_stream_frame_goes_again_as_it_is,
+		_test_a_stale_busy_stream_frame_is_framed_again,
 		_test_a_room_change_resets_the_stream,
 	]
 	CompletionGuard.drive(self, cases, _failures)
@@ -409,6 +411,75 @@ func _test_stream_batches_are_always_kept() -> void:
 	_done()
 
 
+func _test_a_busy_stream_frame_goes_again_as_it_is() -> void:
+	if not _native:
+		_done()
+		return
+	var config := _config([COMPACT])
+	config.game_data_batching = PER_TICK
+	var client := _stream_room([0, 1], config)
+	var fake: FakeTransport = client.transport
+	var peer := _stream()
+	client.send_game_data_binary(_state(1))
+	client._end_game_data_tick()
+	_assert_frame(fake, 0, STREAM, 1, "the first frame resets")
+	client.send_game_data_binary(_state(2))
+	client.send_game_data_binary(_state(3))
+	fake.busy_on_send = true
+	client._end_game_data_tick()
+	_assert_equal(1, fake.busy_binary.size(), "the transport refused the batch frame")
+	fake.busy_on_send = false
+	# The batch frame is in the stream. A message that comes after it goes
+	# in a later frame.
+	_assert_equal(OK, client.send_game_data_binary(_state(4)), "a send while the frame waits")
+	client.poll()
+	_assert_equal(3, fake.sent_binary.size(), "the busy frame, then the new message")
+	if fake.sent_binary.size() > 1 and not fake.busy_binary.is_empty():
+		_assert_equal(fake.busy_binary[0], fake.sent_binary[1], "the busy frame goes as it is")
+	_assert_frame(fake, 1, STREAM, -1, "no reset for the busy frame")
+	_assert_frame(fake, 2, STREAM, -1, "the stream continues")
+	var received := []
+	for index: int in fake.sent_binary.size():
+		received.append_array(_sent_messages(peer, fake, index))
+	var expected := [_state(1), _state(2), _state(3), _state(4)]
+	_assert_equal(expected, received, "each message decodes once, in order")
+	client.free()
+	_done()
+
+
+func _test_a_stale_busy_stream_frame_is_framed_again() -> void:
+	if not _native:
+		_done()
+		return
+	var config := _config([COMPACT])
+	config.game_data_batching = PER_TICK
+	var client := _stream_room([0, 1], config)
+	var fake: FakeTransport = client.transport
+	client.send_game_data_binary(_state(1))
+	client._end_game_data_tick()
+	client.send_game_data_binary(_state(2))
+	fake.busy_on_send = true
+	client._end_game_data_tick()
+	# A codec member joins: the busy frame does not reset the stream for C.
+	_inject(client, {"type": "PlayerJoined", "data": {"player": _player(PLAYER_C, 2, [0, 1])}})
+	fake.busy_on_send = false
+	client.poll()
+	_assert_frame(fake, 1, STREAM, 2, "a new frame with a reset")
+	_assert_equal([_state(2)], _sent_messages(_stream(), fake, 1), "it holds the message")
+	# A flush send that the transport refuses never reaches the wire.
+	fake.busy_on_send = true
+	var flushed := client.send_game_data_binary(_state(3), RELIABLE, 0, true)
+	_assert_equal(ERR_BUSY, flushed, "a busy flush send")
+	fake.busy_on_send = false
+	client.send_game_data_binary(_state(4))
+	client._end_game_data_tick()
+	_assert_frame(fake, 2, STREAM, 2, "the next frame resets")
+	_assert_equal([_state(4)], _sent_messages(_stream(), fake, 2), "without the refused message")
+	_assert_equal(3, fake.sent_binary.size(), "three frames")
+	client.free()
+	_done()
+
+
 func _test_a_room_change_resets_the_stream() -> void:
 	if not _native:
 		_done()
@@ -555,6 +626,19 @@ func _decode_sent(peer: Object, fake: FakeTransport, index: int) -> PackedByteAr
 		return PackedByteArray()
 	var payload: PackedByteArray = decoded
 	return payload
+
+
+## The messages of sent frame [param index], through the peer decoder.
+func _sent_messages(peer: Object, fake: FakeTransport, index: int) -> Array:
+	if index >= fake.sent_binary.size():
+		return []
+	var body := _decode_sent(peer, fake, index)
+	var frame := Frames.decode_client(fake.sent_binary[index], true)
+	if not frame.get("batch", false):
+		return [body]
+	var split := Codec.decode_batch(body, 4096)
+	var messages: Array = split.get("messages", [])
+	return messages
 
 
 func _resyncs(fake: FakeTransport) -> Array[int]:

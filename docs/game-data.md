@@ -227,6 +227,12 @@ With the extension:
   Once encoded, a stream body always goes out, also when it does not
   shrink.
 - A batch on the stream is always one frame.
+- When the transport is busy, a held stream frame waits and goes again
+  as it is: its body is already in the stream. When the frame cannot go
+  as it is (a member joins or changes, a reset is due, or a send with
+  `flush = true` is refused), the client drops it, and the held messages
+  go in a new frame that resets the stream. A send that the client does
+  not hold returns `ERR_BUSY`, and the stream resets.
 - The stream resets after your join, after a member with codecs joins or
   reconnects, after a resync request, after any server error, after a
   send that fails, and after a reliable broadcast that could not use the

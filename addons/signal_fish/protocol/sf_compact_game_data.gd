@@ -47,6 +47,10 @@ var frame_cap := 65536
 ## [member SignalFishConfig.game_data_codecs]: a compact request also
 ## requests codecs.
 var codecs_wanted := false
+## The `zstd_stream` frame of the first held messages, after the transport
+## refused it as busy: [code]{frame, count, stream}[/code], or empty. Its
+## body is in the stream, so it goes again as it is, or the stream resets.
+var _busy_stream: Dictionary = {}
 
 
 ## Forgets the connection: a new dial starts without compact frames.
@@ -56,6 +60,7 @@ func reset() -> void:
 	table.clear()
 	codecs.reset()
 	batch.clear()
+	_busy_stream = {}
 
 
 ## Takes the settings of a new dial. Call it after [method reset].
@@ -194,6 +199,7 @@ func clear_room() -> void:
 	table.clear()
 	codecs.clear_room()
 	batch.clear()
+	_busy_stream = {}
 
 
 ## Maps one compact server frame to [code]{ok, from_player, encoding,
@@ -313,16 +319,23 @@ func queue(
 	return {"held": true, "due": batch.is_full(max_messages, max_body)}
 
 
-## The frames of the held messages, in order. The messages stay held: call
-## [method release_held] for each item that the transport takes or that
-## fails. The items are one batch frame, or each message alone when a `zstd`
-## batch frame would not be smaller on the wire or the room no longer
-## selects a codec. A `zstd_stream` batch frame is always kept: its body is
-## in the stream. Each item is [code]{frame, count}[/code] or
-## [code]{error, count}[/code]: [code]count[/code] is the number of held
-## messages in it.
+## The frames of the first held messages, in order. The messages stay held:
+## call [method release_held] for each item that the transport takes or that
+## fails, and [method hold_busy] when the transport is busy. Call again while
+## messages stay held. The items are one batch frame, or each message alone
+## when a `zstd` batch frame would not be smaller on the wire or the room no
+## longer selects a codec. A `zstd_stream` batch frame is always kept: its
+## body is in the stream. A `zstd_stream` item is the last item, and a busy
+## one comes again as it is (see [method hold_busy]). Each item is
+## [code]{frame, count}[/code] or [code]{error, count}[/code]:
+## [code]count[/code] is the number of held messages in it.
 func held_frames() -> Array[Dictionary]:
 	var items: Array[Dictionary] = []
+	if not _busy_stream.is_empty():
+		if _busy_stream_current():
+			items.append(_busy_stream)
+			return items
+		_drop_busy_stream()
 	if batch.messages.size() > 1:
 		var framed := _frame_batch(batch.messages)
 		if not framed.is_empty():
@@ -333,17 +346,36 @@ func held_frames() -> Array[Dictionary]:
 		var item := encode(message, batch.encoding, batch.delivery_class, batch.key, batch.target)
 		item["count"] = 1
 		items.append(item)
+		if item.get("stream", false):
+			break  # The next stream body waits until this one is on the wire.
 	return items
+
+
+## The transport refused [param items], the rest of one
+## [method held_frames] result, as busy. Their messages stay held. A
+## `zstd_stream` frame at the head stays as it is for the next try: its
+## body is in the stream. A later stream frame never reaches the wire, so
+## the stream resets.
+func hold_busy(items: Array[Dictionary]) -> void:
+	for index: int in items.size():
+		if items[index].get("stream", false):
+			if index == 0:
+				_busy_stream = items[index]
+			else:
+				codecs.force_stream_reset()
 
 
 ## Removes [param count] held messages from the head of the batch.
 func release_held(count: int) -> void:
+	_busy_stream = {}
 	batch.release(count)
 
 
 ## Removes the last held message: a send that asked for a flush and could
-## not go.
+## not go. A busy stream frame that holds it cannot go, so the stream resets.
 func drop_last_held() -> void:
+	if not _busy_stream.is_empty() and _busy_stream["count"] >= batch.messages.size():
+		_drop_busy_stream()
 	batch.drop_last()
 
 
@@ -497,6 +529,25 @@ func _item(frame: Dictionary, codec: int, encoded: Dictionary) -> Dictionary:
 	if encoded.has("warning"):
 		item["warning"] = encoded["warning"]
 	return item
+
+
+## Whether the busy stream frame can still go as it is: the stream needs
+## no reset, and the room still selects the stream for the batch. A member
+## who joins, a resync request or a server error makes it stale.
+func _busy_stream_current() -> bool:
+	var codec := codecs.select(batch.encoding, batch.delivery_class, batch.target)
+	return (
+		codec == SFCompactFramesScript.ZSTD_STREAM
+		and not codecs.stream_needs_reset()
+		and _busy_stream["count"] <= batch.messages.size()
+	)
+
+
+## Drops the busy stream frame. Its body never reaches the wire, so the
+## stream resets, and the messages get a new frame.
+func _drop_busy_stream() -> void:
+	_busy_stream = {}
+	codecs.force_stream_reset()
 
 
 ## The recipient's live index, -1 for a broadcast, or -2 when the

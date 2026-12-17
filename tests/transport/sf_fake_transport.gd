@@ -3,6 +3,8 @@ extends "res://addons/signal_fish/transport/sf_transport.gd"
 
 var sent_text: Array[String] = []
 var sent_binary: Array[PackedByteArray] = []
+## The binary frames that [member busy_on_send] refused.
+var busy_binary: Array[PackedByteArray] = []
 var buffered_amount := 0
 var fail_on_connect := false
 ## When true, sends fail the session exactly like the real transport: a
@@ -27,6 +29,7 @@ func connect_to_url(url: String) -> Error:
 	_connected_url = url
 	sent_text = []
 	sent_binary = []
+	busy_binary = []
 	_reset_session_flags()
 	if fail_on_connect:
 		_ready_state = WebSocketPeer.STATE_CLOSED
@@ -57,6 +60,7 @@ func send_binary(bytes: PackedByteArray) -> Error:
 	if fail_on_send:
 		return _fail_send("failed to send WebSocket binary frame: fake transport send failure")
 	if busy_on_send:
+		busy_binary.append(bytes.duplicate())
 		return ERR_BUSY
 	sent_binary.append(bytes.duplicate())
 	return OK

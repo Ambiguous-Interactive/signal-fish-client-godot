@@ -540,13 +540,17 @@ func _send_binary_frame(
 func _send_compact_item(item: Dictionary, action: String) -> Error:
 	var reasons := PackedStringArray()
 	var error := _transmit(item, action, reasons)
+	if error == ERR_BUSY and item.get("stream", false):
+		# The client does not hold this send, so its stream body never
+		# reaches the wire.
+		_compact.codecs.force_stream_reset()
 	for reason: String in reasons:
 		_emit_protocol_error(reason)
 	return error
 
 
 ## Sends one framed item. Appends the error to report to [param reasons],
-## except for OK and ERR_BUSY.
+## except for OK and ERR_BUSY. A stream body that fails resets the stream.
 func _transmit(item: Dictionary, action: String, reasons: PackedStringArray) -> Error:
 	if item.has("warning"):
 		SFLogScript.warn("%s: %s; sent without a codec" % [action, item["warning"]], _secrets)
@@ -566,7 +570,7 @@ func _transmit(item: Dictionary, action: String, reasons: PackedStringArray) -> 
 		error = transport.send_binary(frame)
 		if error != OK and error != ERR_BUSY:
 			reasons.append("%s send failed: %s" % [action, error_string(error)])
-	if error != OK and item.get("stream", false):
+	if error != OK and error != ERR_BUSY and item.get("stream", false):
 		# The stream body never reached the wire.
 		_compact.codecs.force_stream_reset()
 	return error
@@ -574,18 +578,26 @@ func _transmit(item: Dictionary, action: String, reasons: PackedStringArray) -> 
 
 ## Sends the held game data in order. A message stays held until the
 ## transport takes its frame or the message fails. When the transport is
-## busy, the rest stays held for a retry, and this returns ERR_BUSY. Each
-## failed message is reported with a count. Returns OK, ERR_BUSY, or the
-## error of the last failed send.
+## busy, the rest stays held for a retry, and this returns ERR_BUSY: a busy
+## `zstd_stream` frame goes again as it is. Each failed message is reported
+## with a count. Returns OK, ERR_BUSY, or the error of the last failed send.
 func _flush_held(action: String) -> Error:
 	var sent_on := transport
 	var result := OK
 	var dropped := {}
-	for item: Dictionary in _compact.held_frames():
+	var items: Array[Dictionary] = []
+	while true:
+		if items.is_empty():
+			if _compact.batch.is_empty():
+				break
+			if transport == null:
+				result = ERR_UNCONFIGURED
+				break
+			# Frame the held messages only for a transport that can take
+			# them: a stream body must reach the wire.
+			items = _compact.held_frames()
+		var item: Dictionary = items.pop_front()
 		var reasons := PackedStringArray()
-		if transport == null or transport != sent_on:
-			result = ERR_UNCONFIGURED
-			break
 		var error := _transmit(item, action, reasons)
 		if transport != sent_on:
 			# The send ended the session, and the held messages with it.
@@ -594,6 +606,8 @@ func _flush_held(action: String) -> Error:
 			result = error if error != OK else ERR_UNCONFIGURED
 			break
 		if error == ERR_BUSY:
+			items.push_front(item)
+			_compact.hold_busy(items)
 			result = ERR_BUSY
 			break
 		var count: int = item["count"]
