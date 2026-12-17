@@ -157,8 +157,9 @@ gets plain frames.
 
 Inbound, codec frames arrive on the usual signals, one event for each
 message, with the sender of the frame. The client refuses a body that
-decodes above `ProtocolInfo.max_outbound_message_size` (8 MiB when absent)
-and a batch of more than 4,096 messages. A refused frame emits
+decodes above `ProtocolInfo.max_outbound_message_size` (8 MiB when absent;
+a value above 64 MiB counts as 64 MiB, the protocol maximum) and a batch of
+more than 4,096 messages. A refused frame emits
 `protocol_error` without the payload.
 
 Limits:

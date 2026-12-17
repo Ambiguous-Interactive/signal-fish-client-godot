@@ -58,6 +58,8 @@ func run_all() -> void:
 		_test_a_handler_can_close_in_a_batch,
 		_test_codec_refusals_drop_the_frame,
 		_test_decode_cap_follows_protocol_info,
+		_test_decode_cap_has_a_client_ceiling,
+		_test_malformed_member_codecs_are_skipped,
 		_test_sends_use_zstd_when_every_member_decodes_it,
 		_test_one_member_without_zstd_keeps_sends_plain,
 		_test_small_or_incompressible_payloads_stay_plain,
@@ -365,6 +367,35 @@ func _test_decode_cap_follows_protocol_info() -> void:
 	_inject_frame(client, _compressible(101), 1, 2, false)
 	_assert_equal(1, events.size(), "a body above the cap")
 	_assert_contains(errors, "above the 100-byte cap", "cap refusal")
+	client.free()
+	_done()
+
+
+func _test_decode_cap_has_a_client_ceiling() -> void:
+	var client := _authenticated(_config([COMPACT]))
+	_inject_protocol_info(
+		client, [COMPACT, CODECS], [0], 3, {"max_outbound_message_size": 104857600}
+	)
+	_assert_equal(67108864, client._compact.codecs.decode_cap, "the cap stops at 64 MiB")
+	client.free()
+	var small := _authenticated(_config([COMPACT]))
+	_inject_protocol_info(small, [COMPACT, CODECS], [0], 3, {"max_outbound_message_size": 4096})
+	_assert_equal(4096, small._compact.codecs.decode_cap, "a smaller cap is kept")
+	small.free()
+	_done()
+
+
+func _test_malformed_member_codecs_are_skipped() -> void:
+	# Without negotiated codecs the members' codec fields are not checked, so
+	# the table must skip entries that are not u8 ids instead of failing.
+	var client := _authenticated(_config([COMPACT]))
+	_inject_protocol_info(client, [COMPACT], null)
+	_join(client, ["x", null, 1.5, 256, -1, 0, 1], "message_pack")
+	var members: Dictionary = client._compact.codecs._members
+	_assert_equal(true, members.has(PLAYER_B), "the member is kept")
+	if members.has(PLAYER_B):
+		var codecs: Array[int] = members[PLAYER_B]["codecs"]
+		_assert_equal([0, 1], Array(codecs), "only the u8 ids")
 	client.free()
 	_done()
 

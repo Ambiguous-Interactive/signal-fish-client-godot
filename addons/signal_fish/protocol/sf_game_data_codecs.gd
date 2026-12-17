@@ -21,6 +21,11 @@ const ZSTD := SFCompactFramesScript.ZSTD
 ## The decoded-size cap when [code]ProtocolInfo[/code] names no
 ## [code]max_outbound_message_size[/code].
 const DEFAULT_DECODE_CAP := 8388608
+## The client-side ceiling of the decoded-size cap: the protocol bound of
+## [code]max_outbound_message_size[/code] (1 to 67,108,864 bytes), which the
+## Rust and C# SDKs also apply. A larger advertised value does not raise the
+## cap, so one frame can never make this client allocate more.
+const MAX_DECODE_CAP := 67108864
 ## The most messages that one batch may hold.
 const MAX_BATCH_MESSAGES := 4096
 ## Smaller payloads rarely shrink: a `zstd` body adds a length varint and a
@@ -106,7 +111,9 @@ func apply_protocol_info(info: SFTypesScript.ProtocolInfo) -> void:
 	if CAPABILITY in info.capabilities:
 		accepted = _unique(info.game_data_codecs)
 	decode_cap = (
-		info.max_outbound_message_size if info.max_outbound_message_size > 0 else DEFAULT_DECODE_CAP
+		mini(info.max_outbound_message_size, MAX_DECODE_CAP)
+		if info.max_outbound_message_size > 0
+		else DEFAULT_DECODE_CAP
 	)
 	payload_limits = info.game_data_limits.duplicate()
 	clear_room()
@@ -174,9 +181,12 @@ func upsert(member: Dictionary) -> void:
 	var codecs: Array[int] = []
 	var listed: Variant = member.get("game_data_codecs")
 	if listed is Array:
+		# Only a connection that negotiated codecs checks the members' codec
+		# fields, so skip any entry that is not a u8 id.
 		for value: Variant in listed:
-			var number: float = value
-			codecs.append(int(number))
+			if SFTypeUtils.is_integral_number(value) and value >= 0 and value <= 255:
+				var number: float = value
+				codecs.append(int(number))
 	var format: Variant = member.get("game_data_format")
 	_members[id] = {
 		"codecs": codecs,

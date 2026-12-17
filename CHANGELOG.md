@@ -19,7 +19,9 @@ released version.
 
 - A compact connection also requests `game_data_codecs` and compresses
   binary game data with `zstd` when every other room member decodes it.
-  Set `SignalFishConfig.game_data_codecs = false` to opt out (#601).
+  A received body may decode to at most `max_outbound_message_size`
+  (8 MiB when absent, and never above 64 MiB). Set
+  `SignalFishConfig.game_data_codecs = false` to opt out (#601).
 
 - Optional batching of binary game data: `SignalFishConfig.game_data_batching`
   (`OFF` by default, `PER_TICK` or `WINDOW`), `flush_game_data()`, and a
