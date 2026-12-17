@@ -10,9 +10,12 @@ extends RefCounted
 ## server frame carries `sender_index` and `seq` (broadcast) or `receipt`
 ## (addressed). A client frame carries `key` (latest) or `target_index`
 ## (addressed). The payload is the rest of the frame and is never read.
-## X = 1 names a codec section, which needs `game_data_codecs`. This client
-## never requests codecs, so X is refused as a reserved bit, after the kind
-## and class rules.
+## X = 1 adds a codec section after those fields (signal-fish-server
+## #2057): the codec byte `codec(3) reset(1) batch(1) reserved(3)`, then a
+## u32 `basis` varint when reset is 1. Without [code]codecs[/code], X is
+## refused as a reserved bit, after the kind and class rules: the
+## connection did not negotiate `game_data_codecs`. Codec goldens: server
+## `tests/v3_compact_wire_golden.rs` at d77fdf6b.
 ##
 ## `enc` uses the [enum SFTypes.GameDataEncoding] values and `class` uses the
 ## [enum SFSessionTypes.DeliveryClass] values. `seq` and `receipt` are u64:
@@ -32,8 +35,12 @@ enum Refusal {
 	OVERFLOW,
 	ZERO,
 	INVALID_ARGUMENT,
+	CODEC_RESERVED_BITS,
+	RESERVED_CODEC,
+	RESET_ON_STATELESS_CODEC,
+	STATEFUL_CODEC_NOT_RELIABLE_BROADCAST,
 }
-enum Field { NONE, SENDER_INDEX, SEQ, KEY, RECEIPT, TARGET_INDEX }
+enum Field { NONE, SENDER_INDEX, SEQ, KEY, RECEIPT, TARGET_INDEX, CODEC, BASIS }
 
 const SFSessionTypesScript = preload("res://addons/signal_fish/protocol/sf_session_types.gd")
 
@@ -41,9 +48,19 @@ const SFSessionTypesScript = preload("res://addons/signal_fish/protocol/sf_sessi
 const SERVER_ENVELOPE_MAX_LEN := 21
 ## Header and one u32 varint.
 const CLIENT_ENVELOPE_MAX_LEN := 6
+## Codec byte and one u32 varint.
+const CODEC_SECTION_MAX_LEN := 6
 const U32_MAX := 4294967295
+## Codec ids. A frame without a codec section has codec -1.
+const NO_CODEC := -1
+const ZSTD := 0
+const ZSTD_STREAM := 1
 
 const _RESERVED_BIT := 0x80
+const _CODEC_RESET_BIT := 0x10
+const _CODEC_BATCH_BIT := 0x08
+const _CODEC_RESERVED_BITS := 0x07
+const _CODEC_ID_SHIFT := 5
 const _CLASS_LATEST := 1
 const _CLASS_RESERVED := 3
 const _ENCODING_MAX := 3
@@ -58,17 +75,21 @@ const _FIELD_NAMES := {
 	Field.KEY: "key",
 	Field.RECEIPT: "receipt",
 	Field.TARGET_INDEX: "target_index",
+	Field.CODEC: "codec",
+	Field.BASIS: "basis",
 }
 
 
 ## Decodes one server-to-client frame. Returns [code]{ok, kind, encoding,
-## delivery_class, key, index, sequence, payload}[/code]: [code]index[/code]
-## is the [code]sender_index[/code], and [code]sequence[/code] is the
-## [code]seq[/code] or the [code]receipt[/code]. A refusal returns
-## [code]{ok: false, refusal, field, error}[/code]. This checks the framing
-## only.
-static func decode_server(wire: PackedByteArray) -> Dictionary:
-	var result := _read_header(wire)
+## delivery_class, key, index, sequence, codec, reset, basis, batch,
+## payload}[/code]: [code]index[/code] is the [code]sender_index[/code], and
+## [code]sequence[/code] is the [code]seq[/code] or the [code]receipt[/code].
+## [code]codec[/code] is [constant NO_CODEC] without a codec section, and
+## [code]basis[/code] is -1 without a reset. A refusal returns
+## [code]{ok: false, refusal, field, error}[/code]. [param codecs] accepts a
+## codec section. This checks the framing only.
+static func decode_server(wire: PackedByteArray, codecs := false) -> Dictionary:
+	var result := _read_header(wire, codecs)
 	if not result["ok"]:
 		return result
 	var cursor := _Cursor.new(wire)
@@ -88,15 +109,14 @@ static func decode_server(wire: PackedByteArray) -> Dictionary:
 	result["index"] = index
 	result["sequence"] = sequence
 	result["key"] = key
-	result["payload"] = wire.slice(cursor.position)
-	return result
+	return _finish(result, cursor)
 
 
 ## Decodes one client-to-server frame (the golden and fuzz direction).
 ## Returns the [method decode_server] shape: [code]index[/code] is the
 ## [code]target_index[/code], and [code]sequence[/code] is 0.
-static func decode_client(wire: PackedByteArray) -> Dictionary:
-	var result := _read_header(wire)
+static func decode_client(wire: PackedByteArray, codecs := false) -> Dictionary:
+	var result := _read_header(wire, codecs)
 	if not result["ok"]:
 		return result
 	var cursor := _Cursor.new(wire)
@@ -106,13 +126,13 @@ static func decode_client(wire: PackedByteArray) -> Dictionary:
 		result["key"] = cursor.read(Field.KEY, _U32_MAX_LENGTH, _U32_LAST_BYTE_MAX)
 	if cursor.refusal != Refusal.NONE:
 		return _failure(cursor.refusal, cursor.field)
-	result["payload"] = wire.slice(cursor.position)
-	return result
+	return _finish(result, cursor)
 
 
 ## Encodes one server-to-client frame. A [param sequence] of 0 is refused,
-## and no bytes are written. Returns [code]{ok, bytes}[/code] or the
-## refusal shape of [method decode_server].
+## and no bytes are written. [param codec] adds a codec section: a
+## [param basis] of 0 or more makes it a reset. Returns [code]{ok, bytes}
+## [/code] or the refusal shape of [method decode_server].
 static func encode_server(
 	kind: int,
 	encoding: int,
@@ -120,7 +140,10 @@ static func encode_server(
 	key: int,
 	index: int,
 	sequence: int,
-	payload: PackedByteArray
+	payload: PackedByteArray,
+	codec := NO_CODEC,
+	basis := -1,
+	batch := false
 ) -> Dictionary:
 	if sequence == 0:
 		return _failure(Refusal.ZERO, Field.RECEIPT if kind == Kind.ADDRESSED else Field.SEQ)
@@ -128,31 +151,52 @@ static func encode_server(
 	var keyed := _has_key(kind, delivery_class)
 	if header < 0 or not _is_u32(index) or (keyed and not _is_u32(key)):
 		return _failure(Refusal.INVALID_ARGUMENT, Field.NONE)
-	var bytes := PackedByteArray([header])
+	var section := _codec_section(kind, delivery_class, codec, basis, batch)
+	if section.has("refusal"):
+		return section
+	var x_bit: int = section["x"]
+	var bytes := PackedByteArray([header | x_bit])
 	_append_varint(bytes, index)
 	_append_varint(bytes, sequence)
 	if keyed:
 		_append_varint(bytes, key)
+	var codec_bytes: PackedByteArray = section["bytes"]
+	bytes.append_array(codec_bytes)
 	bytes.append_array(payload)
 	return {"ok": true, "bytes": bytes}
 
 
 ## Encodes one client-to-server frame. A broadcast carries [param key] for
 ## the latest class. An addressed frame carries [param index] as its
-## [code]target_index[/code]. Returns [code]{ok, bytes}[/code].
+## [code]target_index[/code]. The codec section is as in
+## [method encode_server]. Returns [code]{ok, bytes}[/code].
 static func encode_client(
-	kind: int, encoding: int, delivery_class: int, key: int, index: int, payload: PackedByteArray
+	kind: int,
+	encoding: int,
+	delivery_class: int,
+	key: int,
+	index: int,
+	payload: PackedByteArray,
+	codec := NO_CODEC,
+	basis := -1,
+	batch := false
 ) -> Dictionary:
 	var header := _header_byte(kind, encoding, delivery_class)
 	var addressed := kind == Kind.ADDRESSED
 	var keyed := _has_key(kind, delivery_class)
 	if header < 0 or (addressed and not _is_u32(index)) or (keyed and not _is_u32(key)):
 		return _failure(Refusal.INVALID_ARGUMENT, Field.NONE)
-	var bytes := PackedByteArray([header])
+	var section := _codec_section(kind, delivery_class, codec, basis, batch)
+	if section.has("refusal"):
+		return section
+	var x_bit: int = section["x"]
+	var bytes := PackedByteArray([header | x_bit])
 	if addressed:
 		_append_varint(bytes, index)
 	elif keyed:
 		_append_varint(bytes, key)
+	var codec_bytes: PackedByteArray = section["bytes"]
+	bytes.append_array(codec_bytes)
 	bytes.append_array(payload)
 	return {"ok": true, "bytes": bytes}
 
@@ -169,8 +213,9 @@ static func varint_length(value: int) -> int:
 	return length
 
 
-## The refusal text of the server's reference codec.
-static func refusal_text(refusal: int, field: int, reserved_kind := 0) -> String:
+## The refusal text of the server's reference codec. [param detail] is the
+## reserved kind or codec id.
+static func refusal_text(refusal: int, field: int, detail := 0) -> String:
 	var field_name: String = _FIELD_NAMES.get(field, "field")
 	match refusal:
 		Refusal.EMPTY:
@@ -178,7 +223,7 @@ static func refusal_text(refusal: int, field: int, reserved_kind := 0) -> String
 		Refusal.RESERVED_KIND:
 			return (
 				"compact frame kind 0b%d%d%d is reserved"
-				% [(reserved_kind >> 2) & 1, (reserved_kind >> 1) & 1, reserved_kind & 1]
+				% [(detail >> 2) & 1, (detail >> 1) & 1, detail & 1]
 			)
 		Refusal.RESERVED_CLASS:
 			return "compact frame class 11 is refused"
@@ -198,13 +243,21 @@ static func refusal_text(refusal: int, field: int, reserved_kind := 0) -> String
 			return "compact frame %s must be at least 1" % field_name
 		Refusal.INVALID_ARGUMENT:
 			return "compact frame fields are out of range"
+		Refusal.CODEC_RESERVED_BITS:
+			return "compact frame codec byte has a reserved bit set"
+		Refusal.RESERVED_CODEC:
+			return "compact frame codec id %d is reserved" % detail
+		Refusal.RESET_ON_STATELESS_CODEC:
+			return "compact frame resets a stateless codec"
+		Refusal.STATEFUL_CODEC_NOT_RELIABLE_BROADCAST:
+			return "a stateful codec needs a reliable broadcast frame"
 	return "compact frame accepted"
 
 
 ## Checks every header rule in the reference order: a reserved kind wins
 ## over class 11, class 11 over the addressed rule, and every header rule
 ## over the X bit.
-static func _read_header(wire: PackedByteArray) -> Dictionary:
+static func _read_header(wire: PackedByteArray, codecs: bool) -> Dictionary:
 	if wire.is_empty():
 		return _failure(Refusal.EMPTY, Field.NONE)
 	var header := wire[0]
@@ -216,7 +269,8 @@ static func _read_header(wire: PackedByteArray) -> Dictionary:
 		return _failure(Refusal.RESERVED_CLASS, Field.NONE)
 	if kind_bits == Kind.ADDRESSED and class_bits != 0:
 		return _failure(Refusal.ADDRESSED_NOT_RELIABLE, Field.NONE)
-	if header & _RESERVED_BIT != 0:
+	var has_codec := header & _RESERVED_BIT != 0
+	if has_codec and not codecs:
 		return _failure(Refusal.RESERVED_BIT, Field.NONE)
 	return {
 		"ok": true,
@@ -226,16 +280,83 @@ static func _read_header(wire: PackedByteArray) -> Dictionary:
 		"key": 0,
 		"index": 0,
 		"sequence": 0,
+		"codec": ZSTD if has_codec else NO_CODEC,
+		"reset": false,
+		"basis": -1,
+		"batch": false,
 		"payload": PackedByteArray(),
 	}
 
 
-static func _failure(refusal: int, field: int, reserved_kind := 0) -> Dictionary:
+## Reads the codec section when the header asked for one, in the reference
+## order: reserved bits, a reserved id, a reset of a stateless codec, the
+## basis varint, then the class rule. The payload is the rest.
+static func _finish(result: Dictionary, cursor: _Cursor) -> Dictionary:
+	if result["codec"] != NO_CODEC:
+		if cursor.position >= cursor.wire.size():
+			return _failure(Refusal.MISSING, Field.CODEC)
+		var byte := cursor.wire[cursor.position]
+		cursor.position += 1
+		var codec := byte >> _CODEC_ID_SHIFT
+		if byte & _CODEC_RESERVED_BITS != 0:
+			return _failure(Refusal.CODEC_RESERVED_BITS, Field.NONE)
+		if codec > ZSTD_STREAM:
+			return _failure(Refusal.RESERVED_CODEC, Field.NONE, codec)
+		var reset := byte & _CODEC_RESET_BIT != 0
+		if reset and codec == ZSTD:
+			return _failure(Refusal.RESET_ON_STATELESS_CODEC, Field.NONE)
+		if reset:
+			result["basis"] = cursor.read(Field.BASIS, _U32_MAX_LENGTH, _U32_LAST_BYTE_MAX)
+			if cursor.refusal != Refusal.NONE:
+				return _failure(cursor.refusal, cursor.field)
+		var kind: int = result["kind"]
+		var delivery_class: int = result["delivery_class"]
+		if codec == ZSTD_STREAM and not _reliable_broadcast(kind, delivery_class):
+			return _failure(Refusal.STATEFUL_CODEC_NOT_RELIABLE_BROADCAST, Field.NONE)
+		result["codec"] = codec
+		result["reset"] = reset
+		result["batch"] = byte & _CODEC_BATCH_BIT != 0
+	result["payload"] = cursor.wire.slice(cursor.position)
+	return result
+
+
+## The X bit and codec section bytes of an outbound frame, or a refusal.
+static func _codec_section(
+	kind: int, delivery_class: int, codec: int, basis: int, batch: bool
+) -> Dictionary:
+	if codec == NO_CODEC:
+		if basis >= 0 or batch:
+			return _failure(Refusal.INVALID_ARGUMENT, Field.NONE)
+		return {"x": 0, "bytes": PackedByteArray()}
+	if codec != ZSTD and codec != ZSTD_STREAM:
+		return _failure(Refusal.INVALID_ARGUMENT, Field.NONE)
+	if basis >= 0 and codec == ZSTD:
+		return _failure(Refusal.RESET_ON_STATELESS_CODEC, Field.NONE)
+	if codec == ZSTD_STREAM and not _reliable_broadcast(kind, delivery_class):
+		return _failure(Refusal.STATEFUL_CODEC_NOT_RELIABLE_BROADCAST, Field.NONE)
+	if basis > U32_MAX:
+		return _failure(Refusal.INVALID_ARGUMENT, Field.NONE)
+	var byte := codec << _CODEC_ID_SHIFT
+	if basis >= 0:
+		byte |= _CODEC_RESET_BIT
+	if batch:
+		byte |= _CODEC_BATCH_BIT
+	var bytes := PackedByteArray([byte])
+	if basis >= 0:
+		_append_varint(bytes, basis)
+	return {"x": _RESERVED_BIT, "bytes": bytes}
+
+
+static func _reliable_broadcast(kind: int, delivery_class: int) -> bool:
+	return kind == Kind.BROADCAST and delivery_class == 0
+
+
+static func _failure(refusal: int, field: int, detail := 0) -> Dictionary:
 	return {
 		"ok": false,
 		"refusal": refusal,
 		"field": field,
-		"error": refusal_text(refusal, field, reserved_kind),
+		"error": refusal_text(refusal, field, detail),
 	}
 
 

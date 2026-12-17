@@ -76,7 +76,9 @@ func _test_request_is_recorded_only_after_authenticate_is_sent() -> void:
 	_assert_equal(true, sent._compact.requested, "a sent Authenticate records the request")
 	var authenticate: Dictionary = JSON.parse_string(sent_fake.sent_text[0])
 	var data: Dictionary = authenticate["data"]
-	_assert_equal([COMPACT], data["requested_capabilities"], "Authenticate carries the token")
+	var tokens: Array = data["requested_capabilities"]
+	_assert_equal([COMPACT, "game_data_codecs"], tokens, "Authenticate carries the tokens")
+	_assert_equal([0.0], data["game_data_codecs"], "Authenticate lists zstd")
 	sent.free()
 	_done()
 

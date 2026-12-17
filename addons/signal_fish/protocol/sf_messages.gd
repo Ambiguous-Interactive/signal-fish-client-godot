@@ -19,7 +19,8 @@ static func authenticate(
 	supported_transports: Variant = null,
 	supported_topologies: Variant = null,
 	requested_capabilities: Variant = null,
-	connect_token: Variant = null
+	connect_token: Variant = null,
+	game_data_codecs: Variant = null
 ) -> Dictionary:
 	var data: Dictionary = {}
 	data["app_id"] = app_id
@@ -61,6 +62,11 @@ static func authenticate(
 	error = _add_optional_string(data, "connect_token", connect_token)
 	if not error.is_empty():
 		return _invalid_message("Authenticate", error, data)
+	# The codec ids that this client decodes (signal-fish-server #2057).
+	if game_data_codecs != null:
+		if not _is_u8_list(game_data_codecs):
+			return _invalid_message("Authenticate", "game_data_codecs must list u8 ids", data)
+		data["game_data_codecs"] = game_data_codecs
 	return SFEnvelopeScript.message("Authenticate", data)
 
 
@@ -246,6 +252,14 @@ static func promote_to_mesh(operation_id: String) -> Dictionary:
 	)
 
 
+## Ask one sender for a new codec stream reset (signal-fish-server #2057,
+## `game_data_codecs` only). [param sender_index] is the sender's room index.
+static func game_data_codec_resync(sender_index: int) -> Dictionary:
+	if sender_index < 0 or sender_index > SFTypesScript.U32_MAX:
+		return _invalid_message("GameDataCodecResync", "sender_index must be u32", {})
+	return SFEnvelopeScript.message("GameDataCodecResync", {"sender_index": sender_index})
+
+
 static func encode(envelope: Dictionary) -> String:
 	return SFEnvelopeScript.encode(envelope)
 
@@ -331,6 +345,15 @@ static func _add_optional_u8(
 		return "%s must be in range %d..%d" % [key, min_value, SFTypesScript.U8_MAX]
 	data[key] = int_value
 	return ""
+
+
+static func _is_u8_list(value: Variant) -> bool:
+	if not value is Array:
+		return false
+	for id: Variant in value:
+		if not id is int or id < 0 or id > 255:
+			return false
+	return true
 
 
 static func _add_optional_u16(data: Dictionary, key: String, value: Variant) -> String:

@@ -132,6 +132,84 @@ The client checks the server strictly:
 - A refusal emits `protocol_error` and drops the message or frame. The
   diagnostic never contains the payload.
 
+## Game-data codecs
+
+A compact connection also compresses binary game data. The server needs
+`protocol.enable_game_data_codecs` too. You do not change your code.
+
+- With `compact_game_data` in `requested_capabilities`, the client also
+  requests `game_data_codecs`. It decodes `zstd` (codec id 0) only.
+- To send no codec request, set `config.game_data_codecs = false`. Do not
+  add the `game_data_codecs` token yourself: the configuration refuses it.
+- The client uses codecs only after `protocol_info` accepts them.
+
+Outbound, the client compresses a binary send with `zstd` when all of
+these are true:
+
+- Every other player and spectator in the room lists `zstd` and uses the
+  same game-data format. For `send_game_data_binary_to`, only the
+  recipient counts.
+- The payload is 64 bytes or more, and 1 MiB or less.
+- The compressed body is smaller than the payload.
+
+Otherwise the send is a plain compact frame. A room with no other member
+gets plain frames.
+
+Inbound, codec frames arrive on the usual signals, one event for each
+message, with the sender of the frame. The client refuses a body that
+decodes above `ProtocolInfo.max_outbound_message_size` (8 MiB when absent)
+and a batch of more than 4,096 messages. A refused frame emits
+`protocol_error` without the payload.
+
+Limits:
+
+- GDScript has no zstd stream API, so the client does not offer
+  `zstd_stream` (codec id 1). The server then sends it no stream frame,
+  and other SDKs in its room use `zstd` for all senders.
+- `PackedByteArray.compress` uses the one-shot zstd API. The
+  `compression/formats/zstd/*` project settings for long-distance matching
+  and the window log do not change its frames. Only the compression level
+  applies. The 1 MiB payload limit keeps each frame window at 1 MiB or less.
+- On a codec connection an `UNSUPPORTED_GAME_DATA_FORMAT` error tells of a
+  frame that the server withheld from this client. The client then keeps
+  its game-data format.
+- The client ignores `GameDataCodecResyncRequested`. The server sends it
+  only to a `zstd_stream` sender.
+
+### Batching
+
+Batching puts several binary sends into one frame and one compressed body.
+It is off by default. Set `config.game_data_batching`:
+
+| Mode       | Behavior                                                                                                                  |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `OFF`      | Each send is a frame.                                                                                                     |
+| `PER_TICK` | Sends wait until the engine flushes its deferred calls (after the physics step or the process step), or until a flush.    |
+| `WINDOW`   | Sends wait until the oldest is `batch_max_delay_sec` old, or the batch reaches `batch_max_bytes` or `batch_max_messages`. |
+
+```gdscript
+config.game_data_batching = SignalFishConfig.GameDataBatching.PER_TICK
+client.send_game_data_binary(position_bytes)
+client.send_game_data_binary(input_bytes, SFSessionTypes.DeliveryClass.RELIABLE, 0, true)  # flush now
+client.flush_game_data()  # send what waits
+```
+
+- A batch holds sends of one class, key and recipient. A send with
+  another class, key or recipient sends the batch first.
+- Any other message (`send_game_data`, `ping`, `leave_room` and the rest)
+  and `close` send the batch first, so the server gets your calls in order.
+- The client batches only when the room selects `zstd`. Otherwise each
+  send goes at once.
+- A batch stays below the server's payload cap for the format (64 KiB when
+  `ProtocolInfo` names none) less a margin, below 1 MiB, and at 4,096
+  messages or fewer.
+- When the batch frame is not smaller on the wire than the single frames,
+  the client sends the single frames.
+- `WINDOW` ages the batch in the client's `_process`, so a batch waits
+  for the first frame at or after the delay. Keep the client in the scene
+  tree, or call `flush_game_data()` yourself.
+- When the room or the connection ends, a batch that waits is dropped.
+
 ## Raw-byte pass-through
 
 For opaque bytes your game already encodes, keep the default decode off

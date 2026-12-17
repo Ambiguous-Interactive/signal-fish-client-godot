@@ -11,6 +11,7 @@ const SignalFishConfigScript = preload("res://addons/signal_fish/signal_fish_con
 const ClientFixtures = preload("res://tests/client/client_fixtures.gd")
 const CompletionGuard = preload("res://tests/completion_guard.gd")
 const CompactGameDataTestsScript = preload("res://tests/client/compact_game_data_tests.gd")
+const GameDataCodecTestsScript = preload("res://tests/client/game_data_codec_tests.gd")
 
 const PLAYER_B := ClientFixtures.PLAYER_B
 const ADDRESSED_CAPABILITY := "addressed_binary_game_data"
@@ -61,6 +62,10 @@ func _run() -> void:
 		_failures.append("helper suite failed to load: compact_game_data_tests")
 	else:
 		_failures.append_array(CompactGameDataTestsScript.run())
+	if not (GameDataCodecTestsScript as Script).has_method("run"):
+		_failures.append("helper suite failed to load: game_data_codec_tests")
+	else:
+		_failures.append_array(GameDataCodecTestsScript.run())
 	_run_completed = true
 
 

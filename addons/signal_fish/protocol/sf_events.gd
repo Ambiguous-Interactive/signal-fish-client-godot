@@ -266,6 +266,16 @@ static func decode_envelope(envelope: Dictionary, depth := 0) -> SFTypesScript.D
 			)
 		"RoomOperationResult":
 			return _decode_room_operation_result(type_name, data, envelope)
+		"GameDataCodecResyncRequested":
+			var by: Variant = data.get("by")
+			if not SFTypeUtils.is_integral_number(by) or by < 0 or by > SFTypesScript.U32_MAX:
+				return _protocol_error("GameDataCodecResyncRequested requires u32 by", envelope)
+			return _event(
+				type_name,
+				&"game_data_codec_resync_requested",
+				[SFTypeUtils.int_or_zero(by)],
+				envelope
+			)
 		"Reconnected":
 			return _decode_reconnected(type_name, data, envelope, depth)
 		"ReconnectionFailed":
