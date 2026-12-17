@@ -29,6 +29,11 @@ const SignalFishConfigScript = preload("res://addons/signal_fish/signal_fish_con
 ## The server's game-data payload cap when [code]ProtocolInfo[/code] names
 ## none for the format.
 const DEFAULT_PAYLOAD_CAP := 65536
+## The largest batch frame. The outbound buffer of Godot's WebSocketPeer
+## holds 65,535 bytes by default, and the client keeps that value. The native
+## transport refuses a larger frame, and the web export refuses a frame of
+## 65,535 bytes. The Rust SDK uses the same bound.
+const PORTABLE_MAX_FRAME := 65534
 
 ## True after the Authenticate that carries the request was sent.
 var requested := false
@@ -362,13 +367,20 @@ func _index_error(event: SFTypesScript.DecodedEvent) -> String:
 
 ## The limits of one batch in [param encoding], or an empty dictionary when
 ## batching does not apply: it is off, or the connection has no codec. The
-## decoded body stays below the server's payload cap less a margin for the
-## codec, so the server never refuses the frame as too large.
+## codec body cap is the server's payload cap, and the frame bound less the
+## largest client header. The frame bound is [constant PORTABLE_MAX_FRAME],
+## or [member frame_cap] when it is smaller. The decoded body stays below the
+## codec body cap less a margin for the codec, so the server never refuses
+## the frame as too large and every transport can send it.
 func _batch_limits(encoding: int) -> Dictionary:
 	if batch.mode == SignalFishConfigScript.GameDataBatching.OFF or not codecs.negotiated():
 		return {}
-	var server_cap := mini(codecs.payload_limit(encoding, DEFAULT_PAYLOAD_CAP), frame_cap)
-	var max_body := mini(server_cap - (floori(server_cap / 256.0) + 128), codecs.encode_cap())
+	var header := (
+		SFCompactFramesScript.CLIENT_ENVELOPE_MAX_LEN + SFCompactFramesScript.CODEC_SECTION_MAX_LEN
+	)
+	var frame_body_cap := mini(frame_cap, PORTABLE_MAX_FRAME) - header
+	var body_cap := mini(codecs.payload_limit(encoding, DEFAULT_PAYLOAD_CAP), frame_body_cap)
+	var max_body := mini(body_cap - (floori(body_cap / 256.0) + 128), codecs.encode_cap())
 	var max_messages := SFGameDataCodecsScript.MAX_BATCH_MESSAGES
 	if batch.mode == SignalFishConfigScript.GameDataBatching.WINDOW:
 		max_body = mini(max_body, batch.max_bytes)

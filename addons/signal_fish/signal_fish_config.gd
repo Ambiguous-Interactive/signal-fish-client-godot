@@ -160,7 +160,8 @@ const GAME_DATA_CODECS_CAPABILITY := "game_data_codecs"
 @export var batch_max_delay_sec: float = 0.02
 
 ## [constant GameDataBatching.WINDOW]: the largest decoded batch, 64 to
-## 1048576 bytes. The server's payload cap also applies.
+## 1048576 bytes. The server's payload cap and a 65,534-byte frame bound
+## also apply.
 @export var batch_max_bytes: int = 16384
 
 ## [constant GameDataBatching.WINDOW]: the most messages in one batch, 2 to

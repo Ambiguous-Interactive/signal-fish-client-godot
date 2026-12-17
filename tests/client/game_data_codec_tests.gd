@@ -75,6 +75,7 @@ func run_all() -> void:
 		_test_batch_needs_a_codec_room,
 		_test_batch_falls_back_to_single_frames,
 		_test_batch_respects_the_server_cap,
+		_test_batch_frames_fit_the_portable_bound,
 		_test_batch_is_dropped_when_the_room_ends,
 	]
 	CompletionGuard.drive(self, cases, _failures)
@@ -717,6 +718,28 @@ func _test_batch_respects_the_server_cap() -> void:
 	_done()
 
 
+func _test_batch_frames_fit_the_portable_bound() -> void:
+	var config := _config_batching(PER_TICK)
+	config.max_outbound_frame_bytes = 262144
+	var client := _authenticated(config)
+	var limits := [{"encoding": "message_pack", "max_bytes": 262144}]
+	_inject_protocol_info(client, [COMPACT, CODECS], [0], 3, {"game_data_limits": limits})
+	_join(client, [0], "message_pack")
+	var fake: FakeTransport = client.transport
+	var messages: Array[PackedByteArray] = []
+	for length: int in [5000, 9000, 12000, 30000, 7000, 25000, 18000, 6000]:
+		messages.append(_random(length))
+		client.send_game_data_binary(messages[-1])
+	client._end_game_data_tick()
+	var largest := 0
+	for wire: PackedByteArray in fake.sent_binary:
+		largest = maxi(largest, wire.size())
+	_assert_equal(true, largest <= 65534, "largest frame %d is within 65,534 bytes" % largest)
+	_assert_equal(messages, _sent_messages(fake), "every message once, in order")
+	client.free()
+	_done()
+
+
 func _test_batch_is_dropped_when_the_room_ends() -> void:
 	var client := _batching_room(PER_TICK)
 	var fake: FakeTransport = client.transport
@@ -858,6 +881,24 @@ func _batch_messages(wire: PackedByteArray) -> Array[PackedByteArray]:
 	var payload: PackedByteArray = decoded.get("payload", PackedByteArray())
 	var split := Codec.decode_batch(payload, 4096)
 	var messages: Array[PackedByteArray] = split.get("messages", none)
+	return messages
+
+
+## The messages of every binary frame sent, in order: each message of a
+## batch, the decoded body of a `zstd` frame, or the plain payload.
+func _sent_messages(fake: FakeTransport) -> Array[PackedByteArray]:
+	var messages: Array[PackedByteArray] = []
+	for wire: PackedByteArray in fake.sent_binary:
+		var frame := Frames.decode_client(wire, true)
+		var payload: PackedByteArray = frame.get("payload", PackedByteArray())
+		if frame.get("batch") == true:
+			messages.append_array(_batch_messages(wire))
+		elif frame.get("codec") == Frames.ZSTD:
+			var decoded := Codec.decode_body(payload, 8388608)
+			var body: PackedByteArray = decoded.get("payload", PackedByteArray())
+			messages.append(body)
+		else:
+			messages.append(payload)
 	return messages
 
 

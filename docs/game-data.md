@@ -203,6 +203,9 @@ client.flush_game_data()  # send what waits
 - A batch stays below the server's payload cap for the format (64 KiB when
   `ProtocolInfo` names none) less a margin, below 1 MiB, and at 4,096
   messages or fewer.
+- A batch frame is at most 65,534 bytes, also when you raise
+  `max_outbound_frame_bytes`. Godot's `WebSocketPeer` keeps a 65,535-byte
+  outbound buffer by default, so it cannot send a larger frame.
 - When the batch frame is not smaller on the wire than the single frames,
   the client sends the single frames.
 - `WINDOW` ages the batch in the client's `_process`, so a batch waits
