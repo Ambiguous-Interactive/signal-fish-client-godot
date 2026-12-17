@@ -385,6 +385,11 @@ func _test_snapshots_must_name_every_index() -> void:
 	fake.inject_server_message({"type": "SpectatorJoined", "data": spectating})
 	_assert_contains(errors, "SpectatorJoined assigns sender_index 3 to more than one", "dup")
 	_assert_equal(5, errors.size(), "each violation is reported once")
+	# A refused message leaves the table as it was.
+	var events := _events(client)
+	_inject(client, "04 01 01 " + MSGPACK)
+	_assert_equal(PLAYER_B, _sender(events, 0), "refused snapshots keep the table")
+	_assert_equal(5, errors.size(), "the kept index still resolves")
 	client.free()
 	_done()
 
