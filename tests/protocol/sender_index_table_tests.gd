@@ -40,6 +40,7 @@ func run_all() -> void:
 		_test_a_frame_never_covers_the_hole_before_it,
 		_test_frames_past_a_hole_merge_into_one_range,
 		_test_a_bridging_range_merges_both_neighbors,
+		_test_a_retirement_that_drops_siblings_keeps_the_report_going,
 		_test_coverage_keeps_64_bit_ranges,
 		_test_pending_ranges_are_kept_up_to_the_bound,
 		_test_a_report_past_the_range_bound_is_refused,
@@ -324,6 +325,26 @@ func _test_a_bridging_range_merges_both_neighbors() -> void:
 	_done()
 
 
+## A departed index can be first in its player's list, with only
+## superseded siblings behind it. Its retirement drops them while
+## record_gaps still walks the old list.
+func _test_a_retirement_that_drops_siblings_keeps_the_report_going() -> void:
+	var table := Table.new()
+	table.replace(_players([_player(PLAYER_A, 3, 0, 9), _player(PLAYER_B, 1, 0, 4)]))
+	table.join(_joined(PLAYER_A, 1, 0, 3))
+	table.leave(_left(PLAYER_A, 3, 5))
+	table.join(_joined(PLAYER_A, 4, 0, 11))
+	table.leave(_left(PLAYER_A, 4, 0))
+	_assert_equal(Table.Status.DEPARTED, table.status_of(9), "index 9 departed")
+	_assert_equal(Table.Status.SUPERSEDED, table.status_of(3), "index 3 superseded")
+	table.leave(_left(PLAYER_B, 1, 6))
+	table.record_gaps(_gaps([[PLAYER_A, 3, 1, 5], [PLAYER_B, 1, 1, 6]]))
+	_assert_equal(-1, table.status_of(9), "the gap retires index 9")
+	_assert_equal(-1, table.status_of(3), "its superseded sibling goes with it")
+	_assert_equal(-1, table.status_of(4), "the next gap in the report still applies")
+	_done()
+
+
 func _test_coverage_keeps_64_bit_ranges() -> void:
 	var base := 1 << 32
 	var table := Table.new()
@@ -345,10 +366,20 @@ func _test_a_seq_of_two_to_the_63_or_more_is_refused() -> void:
 	_assert_equal(
 		{
 			"ok": false,
-			"error": "lifecycle violation: compact frame seq of sender_index 3 is 2^63 or more",
+			"error": "lifecycle violation: compact frame seq of sender_index 3 is 2^63 - 1 or more",
 		},
 		result,
 		"u64 max seq"
+	)
+	var top := table.resolve(3, Table.MAX_COVERED_SEQ + 1, true)
+	_assert_equal(false, top["ok"], "seq 2^63 - 1 would wrap seq + 1")
+	_assert_equal(
+		"lifecycle violation: DeliveryReport gap of %s ends at 2^63 - 1 or more" % PLAYER_A,
+		table.report_error(_gaps([[PLAYER_A, 1, 4, Table.MAX_COVERED_SEQ + 1]])),
+		"a gap that ends at 2^63 - 1 is refused"
+	)
+	_assert_equal(
+		"", table.report_error(_gaps([[PLAYER_A, 1, 4, 5]])), "a gap within the range passes"
 	)
 	_assert_equal(Table.Status.DEPARTED, table.status_of(3), "the refused seq covers nothing")
 	var addressed := table.resolve(3, -1, false)

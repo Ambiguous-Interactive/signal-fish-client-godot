@@ -39,6 +39,9 @@ const MAX_ENTRIES := 512
 ## The C# and Rust SDKs keep the same total bound and refuse a report that
 ## would pass it, so no range is lost in silence.
 const MAX_PENDING_RANGES := 1024
+## The largest sequence the table covers: 2^63 - 2, so the coverage
+## arithmetic (seq + 1) never wraps. The server counts up from 1.
+const MAX_COVERED_SEQ := 9223372036854775806
 const U32_MAX := 4294967295
 
 var _entries: Dictionary = {}
@@ -158,8 +161,9 @@ func leave(data: Dictionary) -> void:
 		final_seq = SFTypeUtils.int_or_zero(final_value)
 	var indexes: Array[int] = _player_indexes(player_id)
 	for index: int in indexes.duplicate():
-		var entry: _Entry = _entries[index]
-		if entry.epoch == epoch:
+		# A retirement can drop siblings that the copy still lists.
+		var entry: _Entry = _entries.get(index)
+		if entry != null and entry.epoch == epoch:
 			entry.status = Status.DEPARTED
 			entry.final_seq = final_seq
 			_retire_if_covered(index, entry)
@@ -170,6 +174,12 @@ func leave(data: Dictionary) -> void:
 ## applies the gaps to copies, so a report that fills a hole and absorbs
 ## ranges passes even at the bound. Returns "" when valid.
 func report_error(gaps: Array[SFSessionTypesScript.DeliveryGapInfo]) -> String:
+	for gap: SFSessionTypesScript.DeliveryGapInfo in gaps:
+		if gap.to_seq > MAX_COVERED_SEQ:
+			return (
+				"lifecycle violation: DeliveryReport gap of %s ends at 2^63 - 1 or more"
+				% gap.from_player
+			)
 	var pending := pending_ranges()
 	var copies := {}
 	for gap: SFSessionTypesScript.DeliveryGapInfo in gaps:
@@ -213,7 +223,10 @@ func record_gaps(gaps: Array[SFSessionTypesScript.DeliveryGapInfo]) -> void:
 	for gap: SFSessionTypesScript.DeliveryGapInfo in gaps:
 		var indexes: Array[int] = _player_indexes(gap.from_player)
 		for index: int in indexes.duplicate():
-			var entry: _Entry = _entries[index]
+			# A retirement can drop siblings that the copy still lists.
+			var entry: _Entry = _entries.get(index)
+			if entry == null or gap.to_seq > MAX_COVERED_SEQ:
+				continue
 			if entry.epoch == gap.epoch and gap.from_seq <= gap.to_seq:
 				entry.cover(gap.from_seq, gap.to_seq)
 				_retire_if_covered(index, entry)
@@ -242,13 +255,13 @@ func resolve(index: int, seq: int, broadcast: bool) -> Dictionary:
 				% [seq, entry.final_seq, index]
 			),
 		}
-	if broadcast and seq < 0:
+	if broadcast and (seq < 0 or seq > MAX_COVERED_SEQ):
 		# A u64 seq at or above 2^63 has no int form here: hostile, as for
-		# JSON integers (issue #73). The server counts up from 1.
+		# JSON integers (issue #73). 2^63 - 1 would wrap seq + 1.
 		return {
 			"ok": false,
 			"error":
-			"lifecycle violation: compact frame seq of sender_index %d is 2^63 or more" % index,
+			"lifecycle violation: compact frame seq of sender_index %d is 2^63 - 1 or more" % index,
 		}
 	if broadcast and entry.needs_range(seq) and pending_ranges() >= MAX_PENDING_RANGES:
 		return {
