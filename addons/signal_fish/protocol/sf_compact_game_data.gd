@@ -60,6 +60,9 @@ func lifecycle_error(event: SFTypesScript.DecodedEvent, protocol_info_seen: bool
 		&"player_reconnected":
 			var data: Dictionary = event.raw.get("data", {})
 			return table.reconnect_error(data)
+		&"delivery_report":
+			var report: SFSessionTypesScript.DeliveryReportInfo = event.args[0]
+			return table.report_error(report.gaps)
 	return ""
 
 

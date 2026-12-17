@@ -54,6 +54,7 @@ func run_all() -> void:
 		_test_lifecycle_messages_drive_the_table,
 		_test_snapshots_must_name_every_index,
 		_test_the_table_follows_the_kept_roster,
+		_test_a_report_past_the_range_bound_is_dropped,
 		_test_table_clears_on_room_exit_and_connection_end,
 		_test_reconnected_snapshot_replaces_the_table,
 		_test_binary_before_protocol_info_is_dropped,
@@ -441,6 +442,35 @@ func _test_the_table_follows_the_kept_roster() -> void:
 	_assert_equal(1, client._compact.table.live_index_of(PLAYER_B), "the kept index is live")
 	_assert_equal(-1, client._compact.table.status_of(9), "the dropped entry is not indexed")
 	_assert_equal(2, client._compact.table.size(), "the table holds the kept roster")
+	client.free()
+	_done()
+
+
+## A report whose ranges would pass the table's pending-range bound is a
+## violation: it is dropped whole, so no range is lost in silence.
+func _test_a_report_past_the_range_bound_is_dropped() -> void:
+	var client := _compact_room("message_pack", [COMPACT])
+	var errors := _errors(client)
+	var fake: FakeTransport = client.transport
+	var reports: Array[int] = []
+	client.delivery_report.connect(
+		func(report: SFSessionTypesScript.DeliveryReportInfo) -> void:
+			reports.append(report.gaps.size())
+	)
+	for start: int in range(0, 1024, 256):
+		var gaps: Array = []
+		for offset: int in 256:
+			var seq := 2 * (start + offset + 1)
+			gaps.append(_report(PLAYER_B, 1, seq, seq)["gaps"][0])
+		fake.inject_server_message(
+			{"type": "DeliveryReport", "data": {"per_class": {}, "gaps": gaps}}
+		)
+	_assert_equal([256, 256, 256, 256], reports, "reports up to the bound apply")
+	_assert_equal([], errors, "no violation up to the bound")
+	fake.inject_server_message({"type": "DeliveryReport", "data": _report(PLAYER_B, 1, 5000, 5000)})
+	_assert_equal(4, reports.size(), "the report past the bound is dropped")
+	_assert_contains(errors, "would exceed the 1024 pending-range bound", "bound violation")
+	_assert_equal(1024, client._compact.table.pending_ranges(), "the dropped report kept state")
 	client.free()
 	_done()
 

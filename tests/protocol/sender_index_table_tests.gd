@@ -40,6 +40,8 @@ func run_all() -> void:
 		_test_a_frame_never_covers_the_hole_before_it,
 		_test_frames_past_a_hole_merge_into_one_range,
 		_test_coverage_keeps_64_bit_ranges,
+		_test_pending_ranges_are_kept_up_to_the_bound,
+		_test_a_report_past_the_range_bound_is_refused,
 		_test_a_seq_of_two_to_the_63_or_more_is_refused,
 		_test_frame_past_final_seq_is_refused,
 		_test_superseded_entries_leave_with_their_player,
@@ -243,6 +245,58 @@ func _test_frames_past_a_hole_merge_into_one_range() -> void:
 	_assert_equal(Table.Status.DEPARTED, table.status_of(3), "the hole at 1..100 stays open")
 	table.record_gaps(_gaps([[PLAYER_A, 1, 1, 100]]))
 	_assert_equal(-1, table.status_of(3), "300 frames past the hole kept their coverage")
+	_done()
+
+
+## Gap reports travel ahead of queued data, so many ranges can wait for the
+## frames between them. Every range up to the bound counts.
+func _test_pending_ranges_are_kept_up_to_the_bound() -> void:
+	var table := Table.new()
+	table.replace(_players([_player(PLAYER_A, 1, 0, 3)]))
+	var last := 2 * Table.MAX_PENDING_RANGES
+	table.leave(_left(PLAYER_A, 1, last))
+	for start: int in range(0, Table.MAX_PENDING_RANGES, 256):
+		var rows: Array = []
+		for offset: int in 256:
+			var seq := 2 * (start + offset + 1)
+			rows.append([PLAYER_A, 1, seq, seq])
+		var gaps := _gaps(rows)
+		_assert_equal("", table.report_error(gaps), "report at %d fits the bound" % start)
+		table.record_gaps(gaps)
+	_assert_equal(Table.MAX_PENDING_RANGES, table.pending_ranges(), "every gap range waits")
+	for seq: int in range(1, last, 2):
+		var sender := table.resolve(3, seq, true)
+		if not sender["ok"]:
+			_assert_equal(true, sender["ok"], "frame %d resolves" % seq)
+			break
+	_assert_equal(-1, table.status_of(3), "the frames and all 1024 ranges retire the index")
+	_done()
+
+
+func _test_a_report_past_the_range_bound_is_refused() -> void:
+	var table := Table.new()
+	table.replace(_players([_player(PLAYER_A, 1, 0, 3)]))
+	var rows: Array = []
+	for offset: int in Table.MAX_PENDING_RANGES:
+		var seq := 2 * (offset + 1)
+		rows.append([PLAYER_A, 1, seq, seq])
+	table.record_gaps(_gaps(rows))
+	var extra := _gaps([[PLAYER_A, 1, 5000, 5000]])
+	_assert_equal(
+		(
+			"lifecycle violation: DeliveryReport would exceed the 1024 pending-range bound"
+			+ " (1024 pending plus 1 new)"
+		),
+		table.report_error(extra),
+		"report past the bound"
+	)
+	var far := table.resolve(3, 6000, true)
+	_assert_equal(false, far["ok"], "a frame that needs a new range is refused when full")
+	_assert_contains(str(far.get("error")), "pending-range bound is full", "frame refusal text")
+	_assert_equal(Table.MAX_PENDING_RANGES, table.pending_ranges(), "the refusal keeps state")
+	var next := table.resolve(3, 1, true)
+	_assert_equal(true, next["ok"], "a frame at the cursor still resolves")
+	_assert_equal(Table.MAX_PENDING_RANGES - 1, table.pending_ranges(), "seq 1 absorbs a range")
 	_done()
 
 

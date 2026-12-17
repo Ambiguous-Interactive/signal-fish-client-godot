@@ -33,10 +33,12 @@ const SFTypeUtils = preload("res://addons/signal_fish/protocol/sf_type_utils.gd"
 ## exceed the roster. The rest are departed or superseded incarnations whose
 ## last frames can still arrive.
 const MAX_ENTRIES := 512
-## Covered ranges (delivered frames and gaps) kept per incarnation ahead of
-## its coverage cursor (upstream `DELIVERY_REPORT_MAX_GAPS`). Adjacent
-## ranges merge, so this bounds the holes, not the frames.
-const MAX_PENDING_GAPS := 256
+## Covered ranges (gaps, and frames past a hole) kept across the table
+## ahead of the coverage cursors. Gap reports travel ahead of queued data,
+## so ranges can wait for the frames between them. Adjacent ranges merge.
+## The C# and Rust SDKs keep the same total bound and refuse a report that
+## would pass it, so no range is lost in silence.
+const MAX_PENDING_RANGES := 1024
 const U32_MAX := 4294967295
 
 var _entries: Dictionary = {}
@@ -163,8 +165,34 @@ func leave(data: Dictionary) -> void:
 			_retire_if_covered(index, entry)
 
 
-## Applies the exact gap ranges of one [code]DeliveryReport[/code]. A gap
-## can cover the tail of a departed incarnation and retire its index.
+## Checks one [code]DeliveryReport[/code] before it applies: the ranges
+## it can leave pending must fit [constant MAX_PENDING_RANGES]. Returns ""
+## when valid.
+func report_error(gaps: Array[SFSessionTypesScript.DeliveryGapInfo]) -> String:
+	var pending := pending_ranges()
+	if pending + gaps.size() > MAX_PENDING_RANGES:
+		return (
+			(
+				"lifecycle violation: DeliveryReport would exceed the %d pending-range bound"
+				+ " (%d pending plus %d new)"
+			)
+			% [MAX_PENDING_RANGES, pending, gaps.size()]
+		)
+	return ""
+
+
+## The covered ranges that wait ahead of a coverage cursor.
+func pending_ranges() -> int:
+	var total := 0
+	for index: int in _entries:
+		var entry: _Entry = _entries[index]
+		total += entry.pending_ranges()
+	return total
+
+
+## Applies the exact gap ranges of one checked [code]DeliveryReport[/code]
+## (see [method report_error]). A gap can cover the tail of a departed
+## incarnation and retire its index.
 func record_gaps(gaps: Array[SFSessionTypesScript.DeliveryGapInfo]) -> void:
 	for gap: SFSessionTypesScript.DeliveryGapInfo in gaps:
 		var indexes: Array[int] = _player_indexes(gap.from_player)
@@ -205,6 +233,18 @@ func resolve(index: int, seq: int, broadcast: bool) -> Dictionary:
 			"ok": false,
 			"error":
 			"lifecycle violation: compact frame seq of sender_index %d is 2^63 or more" % index,
+		}
+	if broadcast and entry.needs_range(seq) and pending_ranges() >= MAX_PENDING_RANGES:
+		return {
+			"ok": false,
+			"error":
+			(
+				(
+					"lifecycle violation: compact frame seq %d of sender_index %d passes a hole"
+					% [seq, index]
+				)
+				+ " that no gap report covers, and the pending-range bound is full"
+			),
 		}
 	if entry.epoch >= 0 and _player_indexes(entry.player_id).size() > 1:
 		_retire_older(index, entry)
@@ -364,7 +404,20 @@ class _Entry:
 	var _from := PackedInt64Array()
 	var _to := PackedInt64Array()
 
-	## Covers the nonnegative range [param from_seq] to [param to_seq].
+	func pending_ranges() -> int:
+		return _from.size()
+
+	## Whether covering [param seq] adds a pending range.
+	func needs_range(seq: int) -> bool:
+		if seq <= cursor + 1:
+			return false
+		for position: int in _from.size():
+			if seq <= _to[position] + 1 and seq + 1 >= _from[position]:
+				return false
+		return true
+
+	## Covers the nonnegative range [param from_seq] to [param to_seq]. The
+	## owner checks the pending-range bound first.
 	func cover(from_seq: int, to_seq: int) -> void:
 		if to_seq <= cursor:
 			return
@@ -377,9 +430,8 @@ class _Entry:
 				_from[position] = mini(_from[position], from_seq)
 				_to[position] = maxi(_to[position], to_seq)
 				return
-		if _from.size() < MAX_PENDING_GAPS:
-			_from.append(from_seq)
-			_to.append(to_seq)
+		_from.append(from_seq)
+		_to.append(to_seq)
 
 	func _absorb() -> void:
 		var absorbed := true
