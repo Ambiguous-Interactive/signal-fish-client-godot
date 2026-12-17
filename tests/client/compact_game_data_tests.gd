@@ -8,6 +8,7 @@ extends RefCounted
 const ClientScript = preload("res://addons/signal_fish/signal_fish_client.gd")
 const ConfigScript = preload("res://addons/signal_fish/signal_fish_config.gd")
 const SFGameDataCodecsScript = preload("res://addons/signal_fish/protocol/sf_game_data_codecs.gd")
+const SFMsgpackScript = preload("res://addons/signal_fish/protocol/sf_msgpack.gd")
 const SFTypesScript = preload("res://addons/signal_fish/protocol/sf_types.gd")
 const SFSessionTypesScript = preload("res://addons/signal_fish/protocol/sf_session_types.gd")
 const FakeTransport = preload("res://tests/transport/sf_fake_transport.gd")
@@ -59,6 +60,9 @@ func run_all() -> void:
 		_test_table_clears_on_room_exit_and_connection_end,
 		_test_reconnected_snapshot_replaces_the_table,
 		_test_binary_before_protocol_info_is_dropped,
+		_test_v3_requests_compact_by_default,
+		_test_an_unechoed_request_keeps_v3_frames,
+		_test_the_app_can_turn_compact_off,
 	]
 	CompletionGuard.drive(self, cases, _failures)
 	CompletionGuard.check_registration(self, cases, _failures)
@@ -552,6 +556,128 @@ func _test_binary_before_protocol_info_is_dropped() -> void:
 	_done()
 
 
+## Issue #607: a v3 configuration requests compact frames, and codecs with
+## them. Below v3 the client asks for neither.
+func _test_v3_requests_compact_by_default() -> void:
+	var local_ids := []
+	for id: int in SFGameDataCodecsScript.local_codec_ids():
+		local_ids.append(float(id))
+	for version: int in [0, 2, 3]:
+		var config := _default_config()
+		config.protocol_version = version
+		var client := _client(config)
+		var data := _authenticate_data(client)
+		client.free()
+		var label := "v%d default" % version
+		if version < 3:
+			_assert_equal(false, data.has("requested_capabilities"), label + " asks for none")
+			_assert_equal(false, data.has("game_data_codecs"), label + " lists no codecs")
+			continue
+		var tokens: Variant = data.get("requested_capabilities")
+		_assert_equal([COMPACT, "game_data_codecs"], tokens, label + " tokens")
+		_assert_equal(local_ids, data.get("game_data_codecs"), label + " codec ids")
+	_done()
+
+
+## A server with protocol.enable_compact_game_data off, or one older than the
+## capability, does not echo the request. The client keeps v3 frames and
+## reports nothing (#607).
+func _test_an_unechoed_request_keeps_v3_frames() -> void:
+	var switch_off := Fixtures.protocol_info()
+	switch_off["capabilities"] = ["reconnection", "spectator_relay"]
+	var no_field := Fixtures.protocol_info()
+	no_field.erase("capabilities")
+	var v2_only := Fixtures.protocol_info()
+	v2_only["protocol_version"] = 2
+	var rows := [["switch off", switch_off], ["no capabilities field", no_field], ["v2", v2_only]]
+	var payload := _hex(MSGPACK)
+	var configs := {"set": _config("message_pack", [COMPACT]), "default": _default_config()}
+	for setting: String in configs:
+		var config: ConfigScript = configs[setting]
+		for row: Array in rows:
+			var base: Dictionary = row[1]
+			var info := base.duplicate(true)
+			var v3: bool = info.get("protocol_version", 3) == 3
+			info["protocol_version"] = 3 if v3 else 2
+			var label := "%s, %s request" % [row[0], setting]
+			var client := _client(config)
+			var fake: FakeTransport = client.transport
+			var data := _authenticate_data(client)
+			var tokens: Array = data.get("requested_capabilities", [])
+			_assert_equal(true, COMPACT in tokens, label + " asks for compact frames")
+			fake.inject_server_message(
+				{"type": "Authenticated", "data": Fixtures.authenticated_data()}
+			)
+			var errors := _errors(client)
+			var events := _events(client)
+			fake.inject_server_message({"type": "ProtocolInfo", "data": info})
+			fake.inject_server_message({"type": "RoomJoined", "data": _room_data([])})
+			_assert_equal(false, client.has_compact_game_data(), label + " stays on v3 frames")
+			_assert_equal(OK, client.send_game_data_binary(payload), label + " reliable send")
+			_assert_equal([payload], fake.sent_binary, label + " sends the bare payload")
+			var latest := client.send_game_data_binary(payload, LATEST, 7)
+			_assert_equal(ERR_UNAVAILABLE, latest, label + " refuses latest")
+			var frame := {
+				"from_player": PLAYER_B.replace("-", "").hex_decode(),
+				"encoding": "message_pack",
+				"payload": payload,
+			}
+			if v3:
+				frame["seq"] = 1
+				frame["epoch"] = 1
+			var encoded := SFMsgpackScript.encode(frame)
+			var bytes: PackedByteArray = encoded["bytes"]
+			fake.inject_binary(bytes)
+			var expected := [["binary", PLAYER_B, MSGPACK_ENC, payload]]
+			_assert_equal(expected, events, label + " receives the frame")
+			_assert_equal(
+				["send_game_data_binary: latest and volatile need compact_game_data"],
+				errors,
+				label + " reports only the refused class"
+			)
+			client.free()
+	_done()
+
+
+## compact_game_data = false sends no compact request and so no codec
+## request. The client owns the token, as it owns game_data_codecs.
+func _test_the_app_can_turn_compact_off() -> void:
+	var config := _default_config()
+	config.compact_game_data = false
+	config.requested_capabilities = PackedStringArray([ADDRESSED])
+	var client := _client(config)
+	var data := _authenticate_data(client)
+	_assert_equal([ADDRESSED], data.get("requested_capabilities"), "only the listed token")
+	_assert_equal(false, data.has("game_data_codecs"), "no codec ids")
+	_assert_equal(false, client._compact.requested, "no compact request is recorded")
+	client.free()
+	var listed := _default_config()
+	listed.requested_capabilities = PackedStringArray([COMPACT])
+	var expected := "requested_capabilities must not list compact_game_data; set compact_game_data"
+	_assert_equal(expected, listed.validation_error(), "the listed token is refused")
+	var refused := ClientScript.new()
+	_assert_equal(ERR_INVALID_DATA, refused.configure(listed), "configure refuses it")
+	refused.free()
+	_done()
+
+
+func _default_config() -> ConfigScript:
+	var config := ConfigScript.new()
+	config.app_id = "test-app"
+	config.protocol_version = 3
+	config.game_data_format = "message_pack"
+	return config
+
+
+## Opens the fake transport and returns the data of the sent Authenticate.
+func _authenticate_data(client: ClientScript) -> Dictionary:
+	var fake: FakeTransport = client.transport
+	fake.inject_open()
+	var authenticate: Dictionary = JSON.parse_string(fake.sent_text[0])
+	var data: Dictionary = authenticate["data"]
+	return data
+
+
 func _config(format: String, capabilities: Array) -> ConfigScript:
 	var config := ConfigScript.new()
 	config.app_id = "test-app"
@@ -559,8 +685,18 @@ func _config(format: String, capabilities: Array) -> ConfigScript:
 	config.platform = "linux"
 	config.protocol_version = 3
 	config.game_data_format = format
-	config.requested_capabilities = PackedStringArray(capabilities)
+	config.compact_game_data = COMPACT in capabilities
+	config.requested_capabilities = _listed(capabilities)
 	return config
+
+
+## The tokens to list: the config refuses the compact token (#607).
+func _listed(capabilities: Array) -> PackedStringArray:
+	var listed := PackedStringArray()
+	for token: String in capabilities:
+		if token != COMPACT:
+			listed.append(token)
+	return listed
 
 
 func _client(config: ConfigScript) -> ClientScript:
@@ -587,7 +723,10 @@ func _compact_room(format: String, capabilities: Array) -> ClientScript:
 ## echoes every requested capability on v3.
 func _compact_room_with(config: ConfigScript) -> ClientScript:
 	var client := _authenticated(config)
-	_inject_protocol_info(client, 3, Array(config.requested_capabilities))
+	var echoed := Array(config.requested_capabilities)
+	if config.compact_game_data:
+		echoed.append(COMPACT)
+	_inject_protocol_info(client, 3, echoed)
 	var fake: FakeTransport = client.transport
 	fake.inject_server_message({"type": "RoomJoined", "data": _room_data(_room_players())})
 	return client

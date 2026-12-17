@@ -511,8 +511,18 @@ func _config(capabilities: Array) -> ConfigScript:
 	config.platform = "linux"
 	config.protocol_version = 3
 	config.game_data_format = "message_pack"
-	config.requested_capabilities = PackedStringArray(capabilities)
+	config.compact_game_data = COMPACT in capabilities
+	config.requested_capabilities = _listed(capabilities)
 	return config
+
+
+## The tokens to list: the config refuses the compact token (#607).
+func _listed(capabilities: Array) -> PackedStringArray:
+	var listed := PackedStringArray()
+	for token: String in capabilities:
+		if token != COMPACT:
+			listed.append(token)
+	return listed
 
 
 func _authenticated(config: ConfigScript) -> ClientScript:

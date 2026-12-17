@@ -10,15 +10,20 @@ released version.
 
 ### Added
 
-- Opt in to compact game-data frames with
-  `SignalFishClient.COMPACT_GAME_DATA_CAPABILITY`. Game data then uses short
-  binary frames, and the game-data signals do not change (#600).
+- Compact game-data frames. With `protocol_version` 3 or higher, the client
+  requests them by default. When the server accepts them, game data uses
+  short binary frames, and the game-data signals do not change. A server
+  that does not accept them keeps v3 frames. Set
+  `SignalFishConfig.compact_game_data = false` to turn them off. The
+  configuration refuses the `compact_game_data` token in
+  `requested_capabilities` (#600, #607).
 
 - `send_game_data_binary` takes an optional `SFSessionTypes.DeliveryClass`
   and a `key`. LATEST and VOLATILE sends need compact frames (#600).
 
-- A compact connection also requests `game_data_codecs` and compresses
-  binary game data with `zstd` when every other room member decodes it.
+- The compact request also requests `game_data_codecs`, and a compact
+  connection compresses binary game data with `zstd` when every other room
+  member decodes it.
   A received body may decode to at most `max_outbound_message_size`
   (8 MiB when absent, and never above 64 MiB). Set
   `SignalFishConfig.game_data_codecs = false` to opt out (#601).

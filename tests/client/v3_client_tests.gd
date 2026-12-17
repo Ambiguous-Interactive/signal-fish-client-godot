@@ -4,6 +4,7 @@ extends RefCounted
 ## the v0.14.0 `connect_token` auth field. Receives the client runner instance
 ## so connect/auth fakes stay defined in one place.
 
+const SFGameDataCodecsScript = preload("res://addons/signal_fish/protocol/sf_game_data_codecs.gd")
 const SFMessagesScript = preload("res://addons/signal_fish/protocol/sf_messages.gd")
 const SFSessionTypesScript = preload("res://addons/signal_fish/protocol/sf_session_types.gd")
 const SFTypesScript = preload("res://addons/signal_fish/protocol/sf_types.gd")
@@ -95,6 +96,7 @@ func _test_v3_config_advertises_capabilities() -> void:
 	_assert_equal(OK, client.configure(config), "v3 capability config accepted")
 	client.free()
 
+	# Compact frames and codecs are requested by default on v3 (#607).
 	var v3_client := _connect_new_client(config)
 	var v3_fake: SFFakeTransportScript = v3_client.transport
 	v3_fake.inject_open()
@@ -107,11 +109,32 @@ func _test_v3_config_advertises_capabilities() -> void:
 			3,
 			["relay", "direct", "webrtc"],
 			["relay", "host", "mesh"],
-			["room_operation_ids"]
+			["room_operation_ids", "compact_game_data", "game_data_codecs"],
+			null,
+			SFGameDataCodecsScript.local_codec_ids()
 		)
 	)
 	_assert_equal([expected], v3_fake.sent_text, "v3 authenticate bytes")
 	v3_client.free()
+
+	config.compact_game_data = false
+	var plain_client := _connect_new_client(config)
+	var plain_fake: SFFakeTransportScript = plain_client.transport
+	plain_fake.inject_open()
+	var plain := SFMessagesScript.encode(
+		SFMessagesScript.authenticate(
+			"test-app",
+			"0.1.0",
+			"linux",
+			"json",
+			3,
+			["relay", "direct", "webrtc"],
+			["relay", "host", "mesh"],
+			["room_operation_ids"]
+		)
+	)
+	_assert_equal([plain], plain_fake.sent_text, "v3 authenticate bytes with compact off")
+	plain_client.free()
 
 	var v2_client := _connect_new_client(_make_config())
 	var v2_fake: SFFakeTransportScript = v2_client.transport

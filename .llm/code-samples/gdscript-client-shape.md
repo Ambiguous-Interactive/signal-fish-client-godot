@@ -52,6 +52,9 @@ client.authenticated.connect(func(_app, _org, _limits) -> void:
   deadline with the heartbeat off; only the ping cycle is opt-in.
 - v3 session plan (omit to keep v2 wire bytes identical): `protocol_version`,
   `supported_transports`, `supported_topologies`, `requested_capabilities`.
+- Compact frames (#607): `compact_game_data` (default true) requests
+  `compact_game_data` on v3, and `game_data_codecs` (default true) adds
+  codecs to it. The config refuses either token in `requested_capabilities`.
 - `credential`: set in code only (never exported/persisted/serialized); rides
   `Authenticate` as `connect_token`.
 

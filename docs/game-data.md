@@ -79,18 +79,23 @@ until `protocol_info` arrives.
 Compact frames carry game data in a short binary header. The server needs
 `protocol.enable_compact_game_data`, and the connection needs protocol v3.
 
-1. Add `SignalFishClient.COMPACT_GAME_DATA_CAPABILITY` to
-   `config.requested_capabilities` before you connect.
-2. Wait for `protocol_info`.
-3. Check `client.has_compact_game_data()`.
+The client requests compact frames by default when `protocol_version` is 3
+or higher. After `protocol_info`, `client.has_compact_game_data()` tells
+you if the server accepted them.
 
 ```gdscript
 config.protocol_version = 3
 config.game_data_format = "message_pack"
-config.requested_capabilities = PackedStringArray(
-    [SignalFishClient.COMPACT_GAME_DATA_CAPABILITY]
-)
 ```
+
+- A server with the switch off, or a server that is older than the
+  capability, does not accept the request. The client then keeps v3 frames
+  and reports no error.
+- To send no compact request, set `config.compact_game_data = false`. Then
+  the client also sends no codec request. Do not add the
+  `compact_game_data` token to `requested_capabilities` yourself: the
+  configuration refuses it.
+- Until `protocol_info` arrives, binary sends return `ERR_BUSY`.
 
 The application API does not change:
 
@@ -137,8 +142,8 @@ The client checks the server strictly:
 A compact connection also compresses binary game data. The server needs
 `protocol.enable_game_data_codecs` too. You do not change your code.
 
-- With `compact_game_data` in `requested_capabilities`, the client also
-  requests `game_data_codecs`. It offers `zstd` (codec id 0). With the
+- With the compact request, the client also requests
+  `game_data_codecs`. It offers `zstd` (codec id 0). With the
   optional native extension it also offers `zstd_stream` (codec id 1).
   See [Native zstd_stream](#native-zstd_stream).
 - To send no codec request, set `config.game_data_codecs = false`. Do not

@@ -897,7 +897,7 @@ func _test_a_busy_flush_send_is_refused() -> void:
 
 func _test_dropped_held_messages_are_reported() -> void:
 	var config := _config_batching(PER_TICK)
-	config.requested_capabilities = PackedStringArray([ADDRESSED, COMPACT])
+	config.requested_capabilities = PackedStringArray([ADDRESSED])
 	var client := _authenticated(config)
 	_inject_protocol_info(client, [ADDRESSED, COMPACT, CODECS], [0])
 	_join(client, [0], "message_pack")
@@ -939,8 +939,18 @@ func _config(capabilities: Array) -> ConfigScript:
 	config.platform = "linux"
 	config.protocol_version = 3
 	config.game_data_format = "message_pack"
-	config.requested_capabilities = PackedStringArray(capabilities)
+	config.compact_game_data = COMPACT in capabilities
+	config.requested_capabilities = _listed(capabilities)
 	return config
+
+
+## The tokens to list: the config refuses the compact token (#607).
+func _listed(capabilities: Array) -> PackedStringArray:
+	var listed := PackedStringArray()
+	for token: String in capabilities:
+		if token != COMPACT:
+			listed.append(token)
+	return listed
 
 
 func _config_batching(mode: int) -> ConfigScript:
