@@ -8,6 +8,8 @@ var send_text_error := OK
 var send_binary_error := OK
 var buffered_amount := 0
 var outbound_buffer_size := 0
+var inbound_buffer_size := 0
+var inbound_buffer_size_at_connect := -1
 var close_calls: Array[Array] = []
 var sent_text: Array[String] = []
 var sent_binary: Array[PackedByteArray] = []
@@ -24,7 +26,12 @@ func _init() -> void:
 
 
 func connect_to_url(_url: String) -> Error:
+	inbound_buffer_size_at_connect = inbound_buffer_size
 	return connect_error
+
+
+func set_inbound_buffer_size(bytes: int) -> void:
+	inbound_buffer_size = bytes
 
 
 func poll() -> void:

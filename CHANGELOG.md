@@ -82,6 +82,14 @@ released version.
 
 ### Fixed
 
+- Godot's default receive buffer of 65,535 bytes refused larger messages,
+  such as relayed game data near the server's default 64 KiB payload limit.
+  The connection then closed with `1009`, or on Godot 4.3 stopped receiving.
+  The client now sets the buffer from `SignalFishConfig.max_inbound_frame_bytes`
+  (256 KiB by default) before it connects. The value must be 1 to 67,108,864.
+  For larger frames, raise it up to the server's `max_outbound_message_size`
+  (#605).
+
 - Direct session plans now reject unspecified, multicast, limited-broadcast,
   and numeric alias endpoints, including IPv4-mapped IPv6 forms, matching the
   server's host-election boundary. Valid DNS and unicast targets keep their

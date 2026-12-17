@@ -131,7 +131,7 @@ func _setup() -> void:
 		config.supported_topologies = PackedStringArray(["host"])
 		config.pong_timeout_sec = 2.0
 		seat.transport.seat_index = index
-		seat.transport.inbound_buffer_bytes = _options.get("inbound_buffer_bytes", 0)
+		seat.transport.drill_inbound_buffer_bytes = _options.get("inbound_buffer_bytes", 0)
 		seat.transport.max_queued_packets = _options.get("max_queued_packets", 0)
 		add_child(seat.client)
 		add_child(seat.mesh)
@@ -717,11 +717,17 @@ class Seat:
 
 class ReceiveTransport:
 	extends "res://addons/signal_fish/transport/sf_websocket_transport.gd"
-	var inbound_buffer_bytes := 0
+	var drill_inbound_buffer_bytes := 0
 	var max_queued_packets := 0
 	var observer: ReceiveObserver
 	var seat_index := 0
 	var _connection_index := 0
+
+	# The client sets the SDK size at each dial; a drill size wins (#605).
+	func connect_to_url(url: String) -> Error:
+		if drill_inbound_buffer_bytes > 0:
+			inbound_buffer_bytes = drill_inbound_buffer_bytes
+		return super.connect_to_url(url)
 
 	# gdscript-private-helper: allow _make_peer
 	func _make_peer() -> SFWebSocketPeerAdapterScript:

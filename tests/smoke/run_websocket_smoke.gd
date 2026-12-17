@@ -3,7 +3,8 @@ extends SceneTree
 ## Opt-in headless smoke test for the real WebSocketPeer adapter path.
 ## Runs a local RFC 6455 server (tests/smoke/ws_test_server.gd) and drives
 ## SFWebSocketTransport against it: open, text/binary echo round-trip,
-## client- and server-initiated close handshakes, and a refused dial.
+## client- and server-initiated close handshakes, a message above Godot's
+## default inbound buffer, and a refused dial.
 ## Run via: python3 -E scripts/run-runtime-checks.py smoke
 
 const SFWebSocketTransportScript = preload(
@@ -48,6 +49,8 @@ func _run() -> void:
 		passed = _phase_ok(await _smoke_server_initiated_close(), "remote close")
 	if passed:
 		passed = _phase_ok(await _smoke_message_then_close_surfaces_both(), "message then close")
+	if passed:
+		passed = _phase_ok(await _smoke_large_message_reaches_sized_peer(), "large message")
 	if passed:
 		passed = _phase_ok(await _smoke_failed_dial_is_terminal(), "refused dial")
 	if _server != null:
@@ -176,6 +179,36 @@ func _smoke_message_then_close_surfaces_both() -> bool:
 		return false
 	_assert_equal([[4999, "after-message"]], _closed_events, "close after message code/reason")
 	_assert_equal([], _failure_messages, "message-then-close phase failures")
+	return _failures.is_empty()
+
+
+func _smoke_large_message_reaches_sized_peer() -> bool:
+	# Issue #605: Godot's default inbound buffer (65,535 bytes) refuses this
+	# message; SignalFishClient sizes the buffer from max_inbound_frame_bytes.
+	_reset_transport()
+	_transport.inbound_buffer_bytes = 262144
+	_assert_equal(
+		OK, _transport.connect_to_url("ws://127.0.0.1:%d" % _server.get_port()), "large dial"
+	)
+	if not await _wait_until(func() -> bool: return _opened_count == 1, "large open"):
+		return false
+	var body := PackedByteArray()
+	body.resize(65560)
+	for index: int in body.size():
+		body[index] = index % 251
+	_assert_equal(
+		OK,
+		_server.send_message_fragments(body, WsTestServerScript.OP_BINARY, body.size()),
+		"large send"
+	)
+	if not await _wait_until(func() -> bool: return _packets.size() == 1, "large receipt"):
+		return false
+	_assert_equal(false, _packets[0]["is_text"], "large message is binary")
+	_assert_equal(body, _packets[0]["payload"], "large message bytes")
+	_server.close_connection(1000, "large-done")
+	if not await _wait_until(func() -> bool: return _closed_events.size() == 1, "large close"):
+		return false
+	_assert_equal([], _failure_messages, "large message phase failures")
 	return _failures.is_empty()
 
 

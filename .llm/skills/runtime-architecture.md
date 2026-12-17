@@ -55,7 +55,8 @@ payloads inside `transport/`.
 - Sends are guarded by backpressure: `get_buffered_amount() >
 max_buffered_bytes` -> `ERR_BUSY` + `protocol_error`, nothing queued.
 - Frames over `max_inbound_frame_bytes` are dropped pre-parse with
-  `protocol_error`.
+  `protocol_error`. The WebSocket transport also sets the engine inbound
+  buffer to it (at least 65,535) before each dial (#605).
 
 ## State machines
 

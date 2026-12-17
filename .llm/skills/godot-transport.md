@@ -41,6 +41,10 @@ Godot networking APIs.
 - Continue polling during close so close codes and reasons are observed.
 - Inspect outbound buffered bytes before unbounded sends and expose
   backpressure to the caller.
+- Set `inbound_buffer_size` before `connect_to_url`: Godot allocates it at
+  connect (2-3x the value) and refuses a larger message (`1009` on native
+  4.4+, a read stall on 4.3, a drop on Web). The client sizes it from
+  `max_inbound_frame_bytes` (#605).
 - Use `WebSocketMultiplayerPeer` only when the feature is intentionally built
   around Godot high-level multiplayer or RPC.
 
