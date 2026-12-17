@@ -247,61 +247,64 @@ func decode(
 	}
 
 
-## The outbound frames of one binary send, in send order. A batched send can
-## return no frame: the batch holds it. Another class, key or target, or a
-## send that cannot join a batch, flushes the held batch first. Each item is
-## [code]{frame}[/code] or [code]{error}[/code], and the item of this send
-## has [code]own[/code].
+## Takes one binary send. Returns [code]{flush_first: true}[/code] when the
+## send cannot join the held batch: send the held messages, then call again.
+## Another class, key or target, or a send that cannot join any batch, needs
+## that. Returns [code]{held: true, due}[/code] when the batch holds the send
+## ([code]due[/code]: the batch reached a limit), else the
+## [code]{frame}[/code] or [code]{error}[/code] of the send alone.
 func queue(
-	bytes: PackedByteArray,
-	encoding: int,
-	delivery_class: int,
-	key: int,
-	recipient_id: String,
-	flush: bool
-) -> Array[Dictionary]:
-	var items: Array[Dictionary] = []
+	bytes: PackedByteArray, encoding: int, delivery_class: int, key: int, recipient_id: String
+) -> Dictionary:
 	var limits := _batch_limits(encoding)
 	var max_body: int = limits.get("max_body", 0)
-	var max_messages: int = limits.get("max_messages", 0)
 	var framed := SFZstdCodecScript.framed_length(bytes.size())
 	var batchable := (
 		not limits.is_empty() and framed <= max_body and codecs.selects_zstd(encoding, recipient_id)
 	)
 	var joins := (
-		batchable and batch.accepts(encoding, delivery_class, key, recipient_id, framed, max_body)
+		batchable and batch.accepts(encoding, delivery_class, key, recipient_id, framed, limits)
 	)
-	if not joins:
-		items.append_array(flush_batch())
+	if not joins and not batch.is_empty():
+		return {"flush_first": true}
 	if not batchable:
-		var single := encode(bytes, encoding, delivery_class, key, recipient_id)
-		single["own"] = true
-		items.append(single)
-		return items
+		return encode(bytes, encoding, delivery_class, key, recipient_id)
 	batch.add(bytes, framed, encoding, delivery_class, key, recipient_id)
-	if flush or batch.is_full(max_messages, max_body):
-		var flushed := flush_batch()
-		flushed[-1]["own"] = true
-		items.append_array(flushed)
-	return items
+	var max_messages: int = limits["max_messages"]
+	return {"held": true, "due": batch.is_full(max_messages, max_body)}
 
 
-## The frames of the held batch, which is empty after: one batch frame, or
-## each message alone when the batch frame would not be smaller on the wire
-## or the room no longer selects a codec.
-func flush_batch() -> Array[Dictionary]:
+## The frames of the held messages, in order. The messages stay held: call
+## [method release_held] for each item that the transport takes or that
+## fails. The items are one batch frame, or each message alone when the
+## batch frame would not be smaller on the wire or the room no longer
+## selects a codec. Each item is [code]{frame, count}[/code] or
+## [code]{error, count}[/code]: [code]count[/code] is the number of held
+## messages in it.
+func held_frames() -> Array[Dictionary]:
 	var items: Array[Dictionary] = []
-	if batch.is_empty():
-		return items
-	var messages := batch.take()
-	if messages.size() > 1:
-		var framed := _frame_batch(messages)
+	if batch.messages.size() > 1:
+		var framed := _frame_batch(batch.messages)
 		if not framed.is_empty():
+			framed["count"] = batch.messages.size()
 			items.append(framed)
 			return items
-	for message: PackedByteArray in messages:
-		items.append(encode(message, batch.encoding, batch.delivery_class, batch.key, batch.target))
+	for message: PackedByteArray in batch.messages:
+		var item := encode(message, batch.encoding, batch.delivery_class, batch.key, batch.target)
+		item["count"] = 1
+		items.append(item)
 	return items
+
+
+## Removes [param count] held messages from the head of the batch.
+func release_held(count: int) -> void:
+	batch.release(count)
+
+
+## Removes the last held message: a send that asked for a flush and could
+## not go.
+func drop_last_held() -> void:
+	batch.drop_last()
 
 
 ## Frames one outbound binary message, with `zstd` when the room selects it

@@ -211,7 +211,14 @@ client.flush_game_data()  # send what waits
 - `WINDOW` ages the batch in the client's `_process`, so a batch waits
   for the first frame at or after the delay. Keep the client in the scene
   tree, or call `flush_game_data()` yourself.
-- When the room or the connection ends, a batch that waits is dropped.
+- When the transport is busy, a batch stays held and keeps its order. The
+  client tries again at the next `poll()`, tick or flush, and
+  `flush_game_data()` returns `ERR_BUSY`. While it waits, a send that must
+  send the batch first, a send with `flush = true` and any other message
+  return `ERR_BUSY`, as when batching is off.
+- When the room or the connection ends, a batch that waits is dropped. When
+  the client drops a held message for another reason (for example, its
+  recipient left), it emits `protocol_error` with the number of messages.
 
 ## Raw-byte pass-through
 

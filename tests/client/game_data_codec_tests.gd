@@ -78,6 +78,10 @@ func run_all() -> void:
 		_test_batch_frames_fit_the_portable_bound,
 		_test_a_failed_flush_in_close_ends_the_session,
 		_test_a_command_after_a_failed_flush_returns_an_error,
+		_test_a_busy_tick_flush_keeps_the_batch,
+		_test_a_busy_flush_by_another_class_keeps_the_order,
+		_test_a_busy_flush_send_is_refused,
+		_test_dropped_held_messages_are_reported,
 		_test_batch_is_dropped_when_the_room_ends,
 	]
 	CompletionGuard.drive(self, cases, _failures)
@@ -778,6 +782,97 @@ func _test_a_command_after_a_failed_flush_returns_an_error() -> void:
 	var sent := other.send_game_data_binary(_compressible(100), LATEST, 7)
 	_assert_equal(true, sent != OK, "the send after a failed flush")
 	other.free()
+	_done()
+
+
+func _test_a_busy_tick_flush_keeps_the_batch() -> void:
+	var client := _batching_room(PER_TICK)
+	var fake: FakeTransport = client.transport
+	var errors := _errors(client)
+	var messages: Array[PackedByteArray] = [_compressible(80), _compressible(90), _compressible(70)]
+	for message: PackedByteArray in messages:
+		_assert_equal(OK, client.send_game_data_binary(message), "held send")
+	fake.busy_on_send = true
+	client._end_game_data_tick()
+	client.poll()
+	_assert_equal(0, fake.sent_binary.size(), "the busy transport took nothing")
+	_assert_equal(3, client._compact.batch.messages.size(), "the messages stay held")
+	var text_count := fake.sent_text.size()
+	_assert_equal(ERR_BUSY, client.ping(), "a command waits for the held data")
+	fake.busy_on_send = false
+	client.poll()
+	_assert_equal(1, fake.sent_binary.size(), "the poll sent the batch")
+	client._end_game_data_tick()
+	client.flush_game_data()
+	client.poll()
+	_assert_equal(messages, _sent_messages(fake), "every message once, in order")
+	_assert_equal(OK, client.ping(), "the command after the batch")
+	_assert_equal(text_count + 1, fake.sent_text.size(), "one ping went out")
+	_assert_equal([] as Array[String], errors, "nothing was dropped")
+	client.free()
+	_done()
+
+
+func _test_a_busy_flush_by_another_class_keeps_the_order() -> void:
+	var client := _batching_room(PER_TICK)
+	var fake: FakeTransport = client.transport
+	var reliable: Array[PackedByteArray] = [_compressible(80), _compressible(90)]
+	for message: PackedByteArray in reliable:
+		client.send_game_data_binary(message)
+	fake.busy_on_send = true
+	var latest := _compressible(100)
+	var busy := client.send_game_data_binary(latest, LATEST, 7)
+	_assert_equal(ERR_BUSY, busy, "the send is refused, as without batching")
+	_assert_equal(2, client._compact.batch.messages.size(), "the reliable batch stays held")
+	fake.busy_on_send = false
+	_assert_equal(OK, client.send_game_data_binary(latest, LATEST, 7), "the send again")
+	client._end_game_data_tick()
+	_assert_equal(2, fake.sent_binary.size(), "the batch, then the latest send")
+	_assert_equal(reliable, _batch_messages(fake.sent_binary[0]), "the reliable batch first")
+	var single := Frames.decode_client(fake.sent_binary[1], true)
+	var shape := [single.get("delivery_class"), single.get("key")]
+	_assert_equal([LATEST, 7], shape, "then the latest message")
+	var expected: Array[PackedByteArray] = reliable.duplicate()
+	expected.append(latest)
+	_assert_equal(expected, _sent_messages(fake), "every message once, in order")
+	client.free()
+	_done()
+
+
+func _test_a_busy_flush_send_is_refused() -> void:
+	var client := _batching_room(PER_TICK)
+	var fake: FakeTransport = client.transport
+	var first := _compressible(80)
+	client.send_game_data_binary(first)
+	fake.busy_on_send = true
+	var urgent := _compressible(90)
+	var refused := client.send_game_data_binary(urgent, RELIABLE, 0, true)
+	_assert_equal(ERR_BUSY, refused, "a send that must not wait is refused")
+	_assert_equal([first] as Array[PackedByteArray], client._compact.batch.messages, "held")
+	fake.busy_on_send = false
+	_assert_equal(OK, client.flush_game_data(), "the retry")
+	_assert_equal([first] as Array[PackedByteArray], _sent_messages(fake), "the held message")
+	client.free()
+	_done()
+
+
+func _test_dropped_held_messages_are_reported() -> void:
+	var config := _config_batching(PER_TICK)
+	config.requested_capabilities = PackedStringArray([ADDRESSED, COMPACT])
+	var client := _authenticated(config)
+	_inject_protocol_info(client, [ADDRESSED, COMPACT, CODECS], [0])
+	_join(client, [0], "message_pack")
+	var fake: FakeTransport = client.transport
+	var errors := _errors(client)
+	client.send_game_data_binary_to(PLAYER_B, _compressible(80))
+	client.send_game_data_binary_to(PLAYER_B, _compressible(90))
+	var left := {"player_id": PLAYER_B, "epoch": 1, "final_seq": 0}
+	fake.inject_server_message({"type": "PlayerLeft", "data": left})
+	client.flush_game_data()
+	_assert_equal(0, fake.sent_binary.size(), "no frame to a departed target")
+	_assert_equal(true, client._compact.batch.is_empty(), "the messages are dropped")
+	_assert_contains(errors, "held game-data messages dropped: 2", "the drop is reported")
+	client.free()
 	_done()
 
 

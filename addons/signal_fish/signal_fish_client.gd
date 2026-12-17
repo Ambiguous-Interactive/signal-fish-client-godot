@@ -216,6 +216,9 @@ var _session_plan_generation := ""
 var _session_plan_is_relay := false
 ## A deferred flush of a per-tick batch is queued.
 var _tick_flush_queued := false
+## The transport refused held game data with ERR_BUSY: [method poll] tries
+## again.
+var _game_data_retry := false
 
 
 func configure(config: SignalFishConfigScript) -> Error:
@@ -343,6 +346,9 @@ func poll() -> void:
 	if transport == null:
 		return
 	transport.poll()
+	# The poll can make room in the transport for held game data.
+	if _game_data_retry and _connection_state == ConnectionState.CONNECTED:
+		flush_game_data()
 
 
 func close(code := 1000, reason := "") -> Error:
@@ -420,7 +426,8 @@ func send_game_data(data: Variant) -> Error:
 ## LATEST (with its u32 [param key]) and VOLATILE need
 ## [method has_compact_game_data], else [code]ERR_UNAVAILABLE[/code].
 ## [param flush] sends a held batch at once, with this message
-## ([member SignalFishConfig.game_data_batching]).
+## ([member SignalFishConfig.game_data_batching]). When the transport is
+## busy, this send then returns [code]ERR_BUSY[/code] and the batch waits.
 func send_game_data_binary(
 	bytes: PackedByteArray,
 	delivery_class: int = SFSessionTypesScript.DeliveryClass.RELIABLE,
@@ -445,17 +452,11 @@ func send_game_data_binary_to(
 
 ## Sends the binary game data that batching holds
 ## ([member SignalFishConfig.game_data_batching]). Any other send also
-## flushes it first, so the wire keeps the call order.
+## flushes it first, so the wire keeps the call order. When the transport is
+## busy, the messages stay held and this returns [code]ERR_BUSY[/code]. The
+## client then tries again at the next poll, tick or flush.
 func flush_game_data() -> Error:
-	var result := OK
-	var sent_on := transport
-	for item: Dictionary in _compact.flush_batch():
-		# A failed send can end the session, and the batch with it.
-		if transport == null or transport != sent_on:
-			return result if result != OK else ERR_UNCONFIGURED
-		var error := _send_compact_item(item, "flush_game_data")
-		result = error if error != OK else result
-	return result
+	return _flush_held("flush_game_data")
 
 
 func _send_binary_game_data(
@@ -510,16 +511,25 @@ func _send_binary_frame(
 			bytes, recipient_bytes, _addressed_binary_negotiated
 		)
 		return _send_compact_item({"frame": frame}, action)
-	var result := OK
 	var sent_on := transport
-	for item: Dictionary in _compact.queue(bytes, format, delivery_class, key, recipient, flush):
-		if transport != sent_on:
-			return ERR_UNCONFIGURED  # A failed send ended the session.
-		var error := _send_compact_item(item, action)
-		result = error if item.has("own") else result
-	if transport != sent_on:
-		return result if result != OK else ERR_UNCONFIGURED
-	if _compact.holds_tick_batch() and not _tick_flush_queued:
+	var step := _compact.queue(bytes, format, delivery_class, key, recipient)
+	while step.has("flush_first"):
+		# This send cannot join the held batch, so the batch goes first. A busy
+		# transport refuses this send, as without batching.
+		var flushed := _flush_held(action)
+		if flushed == ERR_BUSY or transport != sent_on:
+			return flushed if flushed != OK else ERR_UNCONFIGURED
+		step = _compact.queue(bytes, format, delivery_class, key, recipient)
+	if not step.has("held"):
+		return _send_compact_item(step, action)
+	var result := OK
+	if flush or step["due"]:
+		result = _flush_held(action)
+		if result == ERR_BUSY and flush:
+			_compact.drop_last_held()  # A send that must not wait is refused.
+		elif result == ERR_BUSY:
+			result = OK  # The batch holds this send for the retry.
+	if transport == sent_on and _compact.holds_tick_batch() and not _tick_flush_queued:
 		# The end of this engine step: the engine runs deferred calls after
 		# the physics step and after the process step.
 		_tick_flush_queued = true
@@ -528,19 +538,69 @@ func _send_binary_frame(
 
 
 func _send_compact_item(item: Dictionary, action: String) -> Error:
+	var reasons := PackedStringArray()
+	var error := _transmit(item, action, reasons)
+	for reason: String in reasons:
+		_emit_protocol_error(reason)
+	return error
+
+
+## Sends one framed item. Appends the error to report to [param reasons],
+## except for OK and ERR_BUSY.
+func _transmit(item: Dictionary, action: String, reasons: PackedStringArray) -> Error:
 	if item.has("error"):
-		_emit_protocol_error("%s: %s" % [action, item["error"]])
+		reasons.append("%s: %s" % [action, item["error"]])
 		return ERR_UNAVAILABLE
 	var frame: PackedByteArray = item["frame"]
 	if frame.size() > _config.max_outbound_frame_bytes:
-		_emit_protocol_error(
+		reasons.append(
 			(
 				"%s: %d bytes exceeds outbound cap %d"
 				% [action, frame.size(), _config.max_outbound_frame_bytes]
 			)
 		)
 		return ERR_INVALID_DATA
-	return _report_send_error(transport.send_binary(frame), action)
+	var error := transport.send_binary(frame)
+	if error != OK and error != ERR_BUSY:
+		reasons.append("%s send failed: %s" % [action, error_string(error)])
+	return error
+
+
+## Sends the held game data in order. A message stays held until the
+## transport takes its frame or the message fails. When the transport is
+## busy, the rest stays held for a retry, and this returns ERR_BUSY. Each
+## failed message is reported with a count. Returns OK, ERR_BUSY, or the
+## error of the last failed send.
+func _flush_held(action: String) -> Error:
+	var sent_on := transport
+	var result := OK
+	var dropped := {}
+	for item: Dictionary in _compact.held_frames():
+		var reasons := PackedStringArray()
+		if transport == null or transport != sent_on:
+			result = ERR_UNCONFIGURED
+			break
+		var error := _transmit(item, action, reasons)
+		if transport != sent_on:
+			# The send ended the session, and the held messages with it.
+			for reason: String in reasons:
+				_emit_protocol_error(reason)
+			result = error if error != OK else ERR_UNCONFIGURED
+			break
+		if error == ERR_BUSY:
+			result = ERR_BUSY
+			break
+		var count: int = item["count"]
+		_compact.release_held(count)
+		if error != OK:
+			result = error
+			for reason: String in reasons:
+				var earlier: int = dropped.get(reason, 0)
+				dropped[reason] = earlier + count
+	_game_data_retry = result == ERR_BUSY
+	for reason: String in dropped:
+		_emit_protocol_error("%s; held game-data messages dropped: %d" % [reason, dropped[reason]])
+	return result
 
 
 func _end_game_data_tick() -> void:
@@ -1416,11 +1476,13 @@ func _send_envelope(envelope: Dictionary, action: String, report_pressure := tru
 		_emit_protocol_error("%s requires a connected transport" % action)
 		return ERR_UNCONFIGURED
 	var sent_on := transport
-	flush_game_data()
+	var flushed := flush_game_data()
 	if transport != sent_on:
 		# A failed flush ended the session before this message.
 		_emit_protocol_error("%s requires a connected transport" % action)
 		return ERR_UNCONFIGURED
+	if flushed == ERR_BUSY:
+		return ERR_BUSY  # Held game data goes first, so the wire keeps the call order.
 	if _over_outbound_buffer_cap(action, report_pressure):
 		return ERR_BUSY
 	# Reject unrepresentable nested Variants before sending an empty frame.

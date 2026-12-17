@@ -24,7 +24,8 @@ released version.
 - Optional batching of binary game data: `SignalFishConfig.game_data_batching`
   (`OFF` by default, `PER_TICK` or `WINDOW`), `flush_game_data()`, and a
   `flush` argument on the binary sends. A batch frame is at most 65,534
-  bytes (#601).
+  bytes. When the transport is busy, the batch stays held and the client
+  tries again at the next poll, tick or flush (#601).
 
 - Request Mesh + WebRTC for a finalized relay room and observe success or refusal.
 
