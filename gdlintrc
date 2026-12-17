@@ -26,7 +26,10 @@ max-public-methods: 34
 # 1620 -> 1640: the client gained the issue-#338 authority-flag accessor.
 # 1640 -> 1720: current peer metadata and reconnect lifecycle fences (#374).
 # 1720 -> 1770: compact game-data hooks and classified binary sends (#600).
-max-file-lines: 1770
+# 1770 -> 1930: game-data codec hooks, batch flush points, the batch
+# delivery loop, the transport checks after each flush, and the flush that
+# keeps held messages when the transport is busy (#601).
+max-file-lines: 1930
 
 # max-returns: the headless smoke runner sequences async waits with
 # early-return guards so a timed-out step skips every dependent step; the

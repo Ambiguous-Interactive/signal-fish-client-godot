@@ -214,6 +214,11 @@ var _dispatching_mesh_promotion_result := false
 var _session_plan_seen := false
 var _session_plan_generation := ""
 var _session_plan_is_relay := false
+## A deferred flush of a per-tick batch is queued.
+var _tick_flush_queued := false
+## The transport refused held game data with ERR_BUSY: [method poll] tries
+## again.
+var _game_data_retry := false
 
 
 func configure(config: SignalFishConfigScript) -> Error:
@@ -341,6 +346,9 @@ func poll() -> void:
 	if transport == null:
 		return
 	transport.poll()
+	# The poll can make room in the transport for held game data.
+	if _game_data_retry and _connection_state == ConnectionState.CONNECTED:
+		flush_game_data()
 
 
 func close(code := 1000, reason := "") -> Error:
@@ -358,6 +366,11 @@ func close(code := 1000, reason := "") -> Error:
 			transport.close(code, reason)
 			return OK
 		ConnectionState.CONNECTED:
+			var open_transport := transport
+			flush_game_data()
+			if transport != open_transport:
+				# A failed flush ended the session, so it is closed already.
+				return OK
 			_connection_state = ConnectionState.CLOSING
 			_reset_heartbeat()
 			transport.close(code, reason)
@@ -412,27 +425,47 @@ func send_game_data(data: Variant) -> Error:
 ## [param delivery_class] is an [enum SFSessionTypes.DeliveryClass] value.
 ## LATEST (with its u32 [param key]) and VOLATILE need
 ## [method has_compact_game_data], else [code]ERR_UNAVAILABLE[/code].
+## [param flush] sends a held batch at once, with this message
+## ([member SignalFishConfig.game_data_batching]). When the transport is
+## busy, this send then returns [code]ERR_BUSY[/code] and the batch waits.
 func send_game_data_binary(
 	bytes: PackedByteArray,
 	delivery_class: int = SFSessionTypesScript.DeliveryClass.RELIABLE,
-	key := 0
+	key := 0,
+	flush := false
 ) -> Error:
-	return _send_binary_game_data(bytes, "send_game_data_binary", "", delivery_class, key)
+	return _send_binary_game_data(bytes, "send_game_data_binary", "", delivery_class, key, flush)
 
 
 ## Sends opaque bytes to a current seated peer with the same binary format
 ## and negotiated addressed capability. The server validates the seat.
 ## Returns [code]ERR_UNAVAILABLE[/code] without negotiation and [code]ERR_BUSY[/code]
 ## while negotiation is pending or transport capacity is unavailable.
-func send_game_data_binary_to(recipient_uuid: String, bytes: PackedByteArray) -> Error:
+func send_game_data_binary_to(
+	recipient_uuid: String, bytes: PackedByteArray, flush := false
+) -> Error:
 	if not SFTypeUtils.is_canonical_uuid_text(recipient_uuid) or recipient_uuid == _player_id:
 		_emit_protocol_error("send_game_data_binary_to requires another player's UUID")
 		return ERR_INVALID_PARAMETER
-	return _send_binary_game_data(bytes, "send_game_data_binary_to", recipient_uuid, 0, 0)
+	return _send_binary_game_data(bytes, "send_game_data_binary_to", recipient_uuid, 0, 0, flush)
+
+
+## Sends the binary game data that batching holds
+## ([member SignalFishConfig.game_data_batching]). Any other send also
+## flushes it first, so the wire keeps the call order. When the transport is
+## busy, the messages stay held and this returns [code]ERR_BUSY[/code]. The
+## client then tries again at the next poll, tick or flush.
+func flush_game_data() -> Error:
+	return _flush_held("flush_game_data")
 
 
 func _send_binary_game_data(
-	bytes: PackedByteArray, action: String, recipient: String, delivery_class: int, key: int
+	bytes: PackedByteArray,
+	action: String,
+	recipient: String,
+	delivery_class: int,
+	key: int,
+	flush: bool
 ) -> Error:
 	var guard := _guard_player_send(action)
 	if guard != OK:
@@ -452,11 +485,16 @@ func _send_binary_game_data(
 		if not _session_state in _PLAYER_ROOM_STATES:
 			_emit_protocol_error("%s requires a seated room member" % action)
 			return ERR_UNAUTHORIZED
-	return _send_binary_frame(bytes, action, recipient, delivery_class, key)
+	return _send_binary_frame(bytes, action, recipient, delivery_class, key, flush)
 
 
 func _send_binary_frame(
-	bytes: PackedByteArray, action: String, recipient: String, delivery_class: int, key: int
+	bytes: PackedByteArray,
+	action: String,
+	recipient: String,
+	delivery_class: int,
+	key: int,
+	flush: bool
 ) -> Error:
 	var format := _negotiated_game_data_format()
 	var format_error := SFBinaryGameDataScript.send_format_error(
@@ -467,25 +505,108 @@ func _send_binary_frame(
 		return ERR_UNAVAILABLE
 	if _over_outbound_buffer_cap(action):
 		return ERR_BUSY
-	var frame := PackedByteArray()
-	if _compact.negotiated:
-		var compact := _compact.encode(bytes, format, delivery_class, key, recipient)
-		if not compact["ok"]:
-			_emit_protocol_error("%s: %s" % [action, compact["error"]])
-			return ERR_UNAVAILABLE
-		frame = compact["bytes"]
-	else:
+	if not _compact.negotiated:
 		var recipient_bytes := recipient.replace("-", "").hex_decode()
-		frame = SFBinaryGameDataScript.encode(bytes, recipient_bytes, _addressed_binary_negotiated)
+		var frame := SFBinaryGameDataScript.encode(
+			bytes, recipient_bytes, _addressed_binary_negotiated
+		)
+		return _send_compact_item({"frame": frame}, action)
+	var sent_on := transport
+	var step := _compact.queue(bytes, format, delivery_class, key, recipient)
+	while step.has("flush_first"):
+		# This send cannot join the held batch, so the batch goes first. A busy
+		# transport refuses this send, as without batching.
+		var flushed := _flush_held(action)
+		if flushed == ERR_BUSY or transport != sent_on:
+			return flushed if flushed != OK else ERR_UNCONFIGURED
+		step = _compact.queue(bytes, format, delivery_class, key, recipient)
+	if not step.has("held"):
+		return _send_compact_item(step, action)
+	var result := OK
+	if flush or step["due"]:
+		result = _flush_held(action)
+		if result == ERR_BUSY and flush:
+			_compact.drop_last_held()  # A send that must not wait is refused.
+		elif result == ERR_BUSY:
+			result = OK  # The batch holds this send for the retry.
+	if transport == sent_on and _compact.holds_tick_batch() and not _tick_flush_queued:
+		# The end of this engine step: the engine runs deferred calls after
+		# the physics step and after the process step.
+		_tick_flush_queued = true
+		call_deferred("_end_game_data_tick")
+	return result
+
+
+func _send_compact_item(item: Dictionary, action: String) -> Error:
+	var reasons := PackedStringArray()
+	var error := _transmit(item, action, reasons)
+	for reason: String in reasons:
+		_emit_protocol_error(reason)
+	return error
+
+
+## Sends one framed item. Appends the error to report to [param reasons],
+## except for OK and ERR_BUSY.
+func _transmit(item: Dictionary, action: String, reasons: PackedStringArray) -> Error:
+	if item.has("error"):
+		reasons.append("%s: %s" % [action, item["error"]])
+		return ERR_UNAVAILABLE
+	var frame: PackedByteArray = item["frame"]
 	if frame.size() > _config.max_outbound_frame_bytes:
-		_emit_protocol_error(
+		reasons.append(
 			(
 				"%s: %d bytes exceeds outbound cap %d"
 				% [action, frame.size(), _config.max_outbound_frame_bytes]
 			)
 		)
 		return ERR_INVALID_DATA
-	return _report_send_error(transport.send_binary(frame), action)
+	var error := transport.send_binary(frame)
+	if error != OK and error != ERR_BUSY:
+		reasons.append("%s send failed: %s" % [action, error_string(error)])
+	return error
+
+
+## Sends the held game data in order. A message stays held until the
+## transport takes its frame or the message fails. When the transport is
+## busy, the rest stays held for a retry, and this returns ERR_BUSY. Each
+## failed message is reported with a count. Returns OK, ERR_BUSY, or the
+## error of the last failed send.
+func _flush_held(action: String) -> Error:
+	var sent_on := transport
+	var result := OK
+	var dropped := {}
+	for item: Dictionary in _compact.held_frames():
+		var reasons := PackedStringArray()
+		if transport == null or transport != sent_on:
+			result = ERR_UNCONFIGURED
+			break
+		var error := _transmit(item, action, reasons)
+		if transport != sent_on:
+			# The send ended the session, and the held messages with it.
+			for reason: String in reasons:
+				_emit_protocol_error(reason)
+			result = error if error != OK else ERR_UNCONFIGURED
+			break
+		if error == ERR_BUSY:
+			result = ERR_BUSY
+			break
+		var count: int = item["count"]
+		_compact.release_held(count)
+		if error != OK:
+			result = error
+			for reason: String in reasons:
+				var earlier: int = dropped.get(reason, 0)
+				dropped[reason] = earlier + count
+	_game_data_retry = result == ERR_BUSY
+	for reason: String in dropped:
+		_emit_protocol_error("%s; held game-data messages dropped: %d" % [reason, dropped[reason]])
+	return result
+
+
+func _end_game_data_tick() -> void:
+	_tick_flush_queued = false
+	if _connection_state == ConnectionState.CONNECTED:
+		flush_game_data()
 
 
 func set_ready() -> Error:
@@ -659,6 +780,8 @@ func _process(delta: float) -> void:
 	# drain before the watchdog judges liveness (issue #341).
 	if _config != null and _config.auto_poll:
 		poll()
+	if _compact.tick_batch(delta) and _connection_state == ConnectionState.CONNECTED:
+		flush_game_data()
 	_tick_heartbeat(delta)
 	if countdown_armed and _reconnect_timer_running:
 		_reconnect_delay_remaining -= delta
@@ -779,6 +902,7 @@ func _open_transport(target: String) -> Error:
 	_addressed_binary_requested = false
 	_addressed_binary_negotiated = false
 	_compact.reset()
+	_compact.configure(_config)
 	_room_operation_ids_requested = false
 	_room_operation_ids_negotiated = false
 	# Reconnect dials keep their budget until a room baseline arrives.
@@ -869,7 +993,7 @@ func _send_authenticate() -> Error:
 	var protocol_version: Variant = null
 	if _config.protocol_version > 0:
 		protocol_version = _config.protocol_version
-	var requested_capabilities := _config.requested_capabilities
+	var requested_capabilities := SFCompactGameDataScript.requested_tokens(_config)
 	_addressed_binary_requested = ADDRESSED_BINARY_GAME_DATA_CAPABILITY in requested_capabilities
 	_room_operation_ids_requested = ROOM_OPERATION_IDS_CAPABILITY in requested_capabilities
 	var envelope := SFMessagesScript.authenticate(
@@ -881,7 +1005,8 @@ func _send_authenticate() -> Error:
 		_string_list_or_null(_config.supported_transports),
 		_string_list_or_null(_config.supported_topologies),
 		_string_list_or_null(requested_capabilities),
-		_optional_string(_config.credential)
+		_optional_string(_config.credential),
+		SFCompactGameDataScript.requested_codec_ids(requested_capabilities)
 	)
 	var sent_on := transport
 	var error := _send_envelope(envelope, "authenticate")
@@ -940,15 +1065,22 @@ func _handle_binary_frame(payload: PackedByteArray) -> void:
 		_emit_protocol_error(frame_error)
 		return
 	var from_player: String = frame["from_player"]
-	if frame.has("value"):
-		game_data_received.emit(from_player, frame["value"])
-		return
-	if frame.has("warning"):
-		var warning: String = frame["warning"]
-		_emit_protocol_error(warning)
 	var frame_encoding: int = frame["encoding"]
-	var frame_payload: PackedByteArray = frame["payload"]
-	game_data_binary_received.emit(from_player, frame_encoding, frame_payload)
+	var messages: Array = frame.get("messages", [frame])
+	for message: Dictionary in messages:
+		# A handler can end the session in the middle of a batch.
+		if _connection_state != ConnectionState.CONNECTED:
+			return
+		var message_error: String = message.get("error", "")
+		if not message_error.is_empty():
+			_emit_protocol_error(message_error)
+		elif message.has("value"):
+			game_data_received.emit(from_player, message["value"])
+		else:
+			if message.has("warning"):
+				_emit_protocol_error(str(message["warning"]))
+			var payload_bytes: PackedByteArray = message["payload"]
+			game_data_binary_received.emit(from_player, frame_encoding, payload_bytes)
 
 
 func _negotiated_game_data_format() -> int:
@@ -1132,6 +1264,7 @@ func _handle_event(event: SFTypesScript.DecodedEvent) -> void:
 			var epoch: Variant = data.get("epoch")
 			if SFTypeUtils.is_integral_number(epoch) and epoch < _get_player_epoch(player_id):
 				return
+			_compact.codecs.remove(player_id)
 			_remember_player_departure(player_id)
 			_remove_player(player_id)
 			_player_epochs.erase(player_id)
@@ -1270,14 +1403,23 @@ func _handle_event(event: SFTypesScript.DecodedEvent) -> void:
 			spectator_left.emit(event.args[0], event.args[1], event.args[2], event.args[3])
 		&"new_spectator_joined":
 			var spectator: SFTypesScript.SpectatorInfo = event.args[0]
+			_compact.codecs.upsert(spectator.raw)
 			_upsert_spectator(spectator)
 			new_spectator_joined.emit(spectator, event.args[1], event.args[2])
 		&"spectator_disconnected":
 			var spectator_id: String = event.args[0]
+			_compact.codecs.remove(spectator_id)
 			_remove_spectator(spectator_id)
 			spectator_disconnected.emit(spectator_id, event.args[1], event.args[2])
+		&"game_data_codec_resync_requested":
+			pass  # A zstd-only client has no stream to reset.
 		&"server_error":
-			if event.args[1] == SFErrorCodesScript.Code.UNSUPPORTED_GAME_DATA_FORMAT:
+			# On a codec connection the error notes a frame withheld from
+			# this client, not a refused format (server #2057).
+			if (
+				event.args[1] == SFErrorCodesScript.Code.UNSUPPORTED_GAME_DATA_FORMAT
+				and not _compact.codecs.negotiated()
+			):
 				_downgrade_game_data_format("server rejected the requested game_data_format")
 			server_error.emit(event.args[0], event.args[1])
 		_:
@@ -1333,6 +1475,14 @@ func _send_envelope(envelope: Dictionary, action: String, report_pressure := tru
 		# down mid-dispatch, e.g. from a `connected` signal handler.
 		_emit_protocol_error("%s requires a connected transport" % action)
 		return ERR_UNCONFIGURED
+	var sent_on := transport
+	var flushed := flush_game_data()
+	if transport != sent_on:
+		# A failed flush ended the session before this message.
+		_emit_protocol_error("%s requires a connected transport" % action)
+		return ERR_UNCONFIGURED
+	if flushed == ERR_BUSY:
+		return ERR_BUSY  # Held game data goes first, so the wire keeps the call order.
 	if _over_outbound_buffer_cap(action, report_pressure):
 		return ERR_BUSY
 	# Reject unrepresentable nested Variants before sending an empty frame.
@@ -1389,6 +1539,8 @@ func _apply_room_info(info: SFTypesScript.RoomJoinedInfo) -> void:
 	_compact.apply_snapshot(_players)
 	_spectators = info.current_spectators.duplicate()
 	_bound_roster(_spectators, "current_spectators")
+	# Every listed member counts, also one past the roster cap.
+	_compact.enter_room(info.player_id, info.current_players, info.current_spectators)
 	# Rust client_core.rs replaces reconnect identity on every baseline.
 	_capture_reconnect_context(info.player_id, info.room_id, info.reconnection_token)
 
@@ -1409,6 +1561,8 @@ func _apply_spectator_info(info: SFTypesScript.SpectatorJoinedInfo) -> void:
 	_compact.apply_snapshot(_players)
 	_spectators = info.current_spectators.duplicate()
 	_bound_roster(_spectators, "current_spectators")
+	# Every listed member counts, also one past the roster cap.
+	_compact.enter_room(info.spectator_id, info.current_players, info.current_spectators)
 	# The protocol has no spectator reconnect: drop any retained identity.
 	_capture_reconnect_context("", "", "")
 
@@ -1424,7 +1578,7 @@ func _clear_room_state() -> void:
 	_player_reconnects.clear()
 	_departed_player_epochs.clear()
 	_spectators = []
-	_compact.table.clear()
+	_compact.clear_room()
 	_reset_room_plan()
 
 

@@ -2,3 +2,5 @@
 .llm/index.md
 docs/index.md
 overrides/**/*.html
+# Vendored byte for byte from signal-fish-client-rust (#601).
+tests/fixtures/codec_goldens.json

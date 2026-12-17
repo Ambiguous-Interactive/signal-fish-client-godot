@@ -162,6 +162,10 @@ class ProtocolInfo:
 	var transports: PackedStringArray = PackedStringArray()
 	## Maximum complete encoded outbound payload in bytes (v3+ only; 0 = absent).
 	var max_outbound_message_size: int = 0
+	## Accepted game-data codec ids (v3 with [code]game_data_codecs[/code] only).
+	var game_data_codecs: Array[int] = []
+	## Game-data payload caps in bytes, keyed by [enum GameDataEncoding] (v3 only).
+	var game_data_limits: Dictionary = {}
 	var raw: Dictionary = {}
 
 	func _init(data: Dictionary = {}) -> void:
@@ -182,6 +186,21 @@ class ProtocolInfo:
 		max_protocol_version = TypeUtils.int_or_zero(data.get("max_protocol_version"))
 		transports = TypeUtils.coerce_string_array(data.get("transports", []))
 		max_outbound_message_size = TypeUtils.int_or_zero(data.get("max_outbound_message_size"))
+		var codecs: Variant = data.get("game_data_codecs")
+		if codecs is Array:
+			for id: Variant in codecs:
+				game_data_codecs.append(TypeUtils.int_or_zero(id))
+		var limits: Variant = data.get("game_data_limits")
+		if limits is Array:
+			for limit: Variant in limits:
+				if limit is Dictionary:
+					var entry: Dictionary = limit
+					var encoding: int = TypeUtils.enum_value(
+						GAME_DATA_ENCODING_FROM_STRING,
+						entry.get("encoding"),
+						GameDataEncoding.UNKNOWN
+					)
+					game_data_limits[encoding] = TypeUtils.int_or_zero(entry.get("max_bytes"))
 
 	func to_dict() -> Dictionary:
 		return raw.duplicate(true)
@@ -726,6 +745,9 @@ static func validate_protocol_info(data: Variant) -> String:
 	if dict.has("max_outbound_message_size") and dict["max_outbound_message_size"] != null:
 		if not _is_i64_integer(dict["max_outbound_message_size"]):
 			return "ProtocolInfo max_outbound_message_size must be a non-negative integer"
+	var codec_error := _protocol_info_codec_error(dict)
+	if not codec_error.is_empty():
+		return codec_error
 	if dict.has("transports") and dict["transports"] != null:
 		if not _is_string_array_value(dict["transports"]):
 			return "ProtocolInfo transports must be a string array"
@@ -733,6 +755,26 @@ static func validate_protocol_info(data: Variant) -> String:
 			var transport: String = token
 			if not MESSAGE_TRANSPORT_FROM_STRING.has(transport):
 				return "ProtocolInfo transports contains an unknown token"
+	return ""
+
+
+static func _protocol_info_codec_error(dict: Dictionary) -> String:
+	var codecs: Variant = dict.get("game_data_codecs")
+	if codecs != null:
+		if not codecs is Array:
+			return "ProtocolInfo game_data_codecs must be an array"
+		for id: Variant in codecs:
+			if not _is_integer_value_in_range(id, 0, 255):
+				return "ProtocolInfo game_data_codecs must contain u8 ids"
+	var limits: Variant = dict.get("game_data_limits")
+	if limits == null:
+		return ""
+	if not limits is Array:
+		return "ProtocolInfo game_data_limits must be an array"
+	for limit: Variant in limits:
+		var entry: Dictionary = limit if limit is Dictionary else {}
+		if not _has_string(entry, "encoding") or not _is_i64_integer(entry.get("max_bytes")):
+			return "ProtocolInfo game_data_limits requires encoding and max_bytes"
 	return ""
 
 

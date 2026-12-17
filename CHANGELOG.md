@@ -17,6 +17,18 @@ released version.
 - `send_game_data_binary` takes an optional `SFSessionTypes.DeliveryClass`
   and a `key`. LATEST and VOLATILE sends need compact frames (#600).
 
+- A compact connection also requests `game_data_codecs` and compresses
+  binary game data with `zstd` when every other room member decodes it.
+  A received body may decode to at most `max_outbound_message_size`
+  (8 MiB when absent, and never above 64 MiB). Set
+  `SignalFishConfig.game_data_codecs = false` to opt out (#601).
+
+- Optional batching of binary game data: `SignalFishConfig.game_data_batching`
+  (`OFF` by default, `PER_TICK` or `WINDOW`), `flush_game_data()`, and a
+  `flush` argument on the binary sends. A batch frame is at most 65,534
+  bytes. When the transport is busy, the batch stays held and the client
+  tries again at the next poll, tick or flush (#601).
+
 - Request Mesh + WebRTC for a finalized relay room and observe success or refusal.
 
 - Send binary game data to one seated peer on compatible servers.

@@ -2,8 +2,9 @@ extends RefCounted
 
 ## Compact game-data frame codec (issue #600). Every golden and refusal is
 ## pinned to signal-fish-server `tests/v3_compact_wire_golden.rs` at
-## 389e1f69. X = 1 frames name a codec section there; this client never
-## requests `game_data_codecs`, so it refuses them as a reserved bit.
+## 389e1f69. X = 1 frames name a codec section there. Without negotiated
+## `game_data_codecs`, the decoder refuses them as a reserved bit; the codec
+## section itself is in `compact_codec_frame_tests.gd` (#601).
 
 const Frames = preload("res://addons/signal_fish/protocol/sf_compact_frames.gd")
 const SFTypesScript = preload("res://addons/signal_fish/protocol/sf_types.gd")
@@ -451,6 +452,10 @@ func _assert_server_golden(golden: Array) -> void:
 		"key": key,
 		"index": index,
 		"sequence": sequence,
+		"codec": Frames.NO_CODEC,
+		"reset": false,
+		"basis": -1,
+		"batch": false,
 		"payload": payload,
 	}
 	_assert_equal(want, decoded, label + " decodes")
@@ -478,6 +483,10 @@ func _assert_client_golden(golden: Array) -> void:
 		"key": key,
 		"index": index,
 		"sequence": 0,
+		"codec": Frames.NO_CODEC,
+		"reset": false,
+		"basis": -1,
+		"batch": false,
 		"payload": payload,
 	}
 	_assert_equal(want, decoded, label + " decodes")

@@ -12,8 +12,21 @@ extends Resource
 ## [code]sf_log.gd[/code] when the client logs. Do not save a config
 ## Resource containing a credential to a committed file.
 
+## How [SignalFishClient] batches binary game data (signal-fish-server
+## #2050). See [member game_data_batching].
+enum GameDataBatching {
+	## Each message is its own frame.
+	OFF,
+	## Hold messages until the end of the engine frame or a flush.
+	PER_TICK,
+	## Hold messages until the oldest one is [member batch_max_delay_sec] old,
+	## or the batch reaches [member batch_max_bytes] or [member batch_max_messages].
+	WINDOW,
+}
+
 const SFTypesScript = preload("res://addons/signal_fish/protocol/sf_types.gd")
 const SFSessionTypesScript = preload("res://addons/signal_fish/protocol/sf_session_types.gd")
+const GAME_DATA_CODECS_CAPABILITY := "game_data_codecs"
 
 ## Public application identifier. Safe to ship in game builds.
 @export var app_id: String = ""
@@ -129,6 +142,32 @@ const SFSessionTypesScript = preload("res://addons/signal_fish/protocol/sf_sessi
 ## the server echoes it in [code]ProtocolInfo.capabilities[/code].
 @export var requested_capabilities: PackedStringArray = PackedStringArray()
 
+## Compress binary game data automatically (signal-fish-server #2057). With
+## [code]compact_game_data[/code] in [member requested_capabilities], the
+## client also requests [code]game_data_codecs[/code]. Set false to send no
+## codec request. Do not list that token yourself.
+@export var game_data_codecs: bool = true
+
+## Batching of binary game data on a connection with game-data codecs.
+## Several messages then share one frame and one compressed body. A held
+## message waits, so batching adds delay. Off by default.
+@export var game_data_batching: GameDataBatching = GameDataBatching.OFF
+
+## [constant GameDataBatching.WINDOW]: the longest wait of the oldest held
+## message, 0.001 to 1 second. The client ages a batch in
+## [code]_process[/code], so a batch flushes at the first frame at or after
+## this delay.
+@export var batch_max_delay_sec: float = 0.02
+
+## [constant GameDataBatching.WINDOW]: the largest decoded batch, 64 to
+## 1048576 bytes. The server's payload cap and a 65,534-byte frame bound
+## also apply.
+@export var batch_max_bytes: int = 16384
+
+## [constant GameDataBatching.WINDOW]: the most messages in one batch, 2 to
+## 4096.
+@export var batch_max_messages: int = 64
+
 ## Tenant credential sent as the [code]connect_token[/code] field of
 ## [code]Authenticate[/code] (upstream [code]sfct_v1.[/code] Ed25519 tenant
 ## token, rust SDK 0.14.0). Empty = omitted from the wire.
@@ -198,6 +237,26 @@ func _v3_capabilities_error() -> String:
 	for token: String in requested_capabilities:
 		if token.is_empty():
 			return "requested_capabilities must not contain empty strings"
+	if GAME_DATA_CODECS_CAPABILITY in requested_capabilities:
+		return "requested_capabilities must not list game_data_codecs; set game_data_codecs"
+	return _batching_error()
+
+
+func _batching_error() -> String:
+	if not game_data_batching in GameDataBatching.values():
+		return "game_data_batching is unknown"
+	if game_data_batching != GameDataBatching.WINDOW:
+		return ""
+	if (
+		not is_finite(batch_max_delay_sec)
+		or batch_max_delay_sec < 0.001
+		or batch_max_delay_sec > 1.0
+	):
+		return "batch_max_delay_sec must be in range 0.001..1"
+	if batch_max_bytes < 64 or batch_max_bytes > 1048576:
+		return "batch_max_bytes must be in range 64..1048576"
+	if batch_max_messages < 2 or batch_max_messages > 4096:
+		return "batch_max_messages must be in range 2..4096"
 	return ""
 
 
