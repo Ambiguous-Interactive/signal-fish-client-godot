@@ -58,6 +58,12 @@ STEAM_GDE_ARCHIVE = (
 )
 STEAM_GROUNDWORK = "tests/smoke/run_steam_groundwork.gd"
 STEAM_LIVE_DRILL = "tests/smoke/run_steam_live_drill.gd"
+# Issue #601: the optional zstd_stream GDExtension. The native-ext lane
+# installs a built library into each project copy, registers it in the
+# extension list, and runs the suites with SF_EXPECT_NATIVE=1, so a library
+# that does not load fails the run instead of skipping the stream tests.
+NATIVE_GDEXTENSION = ROOT / "native" / "signal_fish_native.gdextension"
+NATIVE_ARCHES = {"x86_64": "x86_64", "AMD64": "x86_64", "aarch64": "arm64", "arm64": "arm64"}
 
 
 def capture(command: Sequence[str], data: bytes | None = None) -> Result:
@@ -201,6 +207,73 @@ def run_steam_worker(script: str, archive: Path, engine: Path, gde_root: Path) -
             return capture(godot_command(script, project, engine))
     except (OSError, RuntimeError) as exc:
         return 1, f"godot project setup failed: {exc}\n"
+
+
+def native_library_path() -> str:
+    arch = NATIVE_ARCHES.get(platform.machine())
+    if not sys.platform.startswith("linux") or arch is None:
+        raise RuntimeError(f"no native-ext library entry for {sys.platform} {platform.machine()}")
+    key = f"linux.{arch}"
+    for line in NATIVE_GDEXTENSION.read_text(encoding="utf-8").splitlines():
+        name, _, value = line.partition("=")
+        if name.strip() == key:
+            return value.strip().strip('"').removeprefix("res://")
+    raise RuntimeError(f"{NATIVE_GDEXTENSION.name} has no {key} library")
+
+
+def install_native(project: Path, library: Path) -> None:
+    target = project / native_library_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(library, target)
+    shutil.copy2(NATIVE_GDEXTENSION, target.parent.parent / NATIVE_GDEXTENSION.name)
+    extension = f"res://{(target.parent.parent / NATIVE_GDEXTENSION.name).relative_to(project)}"
+    (project / ".godot").mkdir(exist_ok=True)
+    (project / ".godot" / "extension_list.cfg").write_text(extension + "\n", encoding="utf-8")
+
+
+def run_native_worker(script: str, archive: Path, library: Path) -> Result:
+    try:
+        with tempfile.TemporaryDirectory(
+            prefix="signal-fish-native-ext.",
+            dir=os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(),
+        ) as parent:
+            project = copy_project(Path(parent), archive, None)
+            install_native(project, library)
+            return capture(godot_command(script, project))
+    except (OSError, RuntimeError) as exc:
+        return 1, f"godot project setup failed: {exc}\n"
+
+
+def native_ext(library_arg: str, names: Sequence[str]) -> int:
+    library = Path(library_arg).resolve()
+    if not library.is_file():
+        print(f"native-ext: no library at {library}", file=sys.stderr)
+        return 2
+    selected = list(names) if names else list(SUITES)
+    for name in selected:
+        if name not in SUITES:
+            print(f"unknown suite: {name} (suites: {' '.join(SUITES)})", file=sys.stderr)
+            return 2
+    os.environ["SF_EXPECT_NATIVE"] = "1"
+    with tempfile.TemporaryDirectory(
+        prefix="signal-fish-native-ext-prep.",
+        dir=os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(),
+    ) as prep_name:
+        archive = Path(prep_name) / "proj.tar"
+        status, output = make_archive(archive)
+        if status != 0:
+            print(output, end="", file=sys.stderr)
+            return status
+        with ThreadPoolExecutor(max_workers=len(selected)) as pool:
+            futures = [
+                pool.submit(run_native_worker, SUITES[name], archive, library) for name in selected
+            ]
+            results = [future.result() for future in futures]
+    failed = 0
+    for name, (status, output) in zip(selected, results, strict=True):
+        print(f"=== native-ext: {name} ===")
+        failed |= int(report(output, status) != 0)
+    return failed
 
 
 def report(output: str, status: int) -> int:
@@ -393,7 +466,8 @@ def run_suites(names: Sequence[str]) -> int:
 def main() -> int:
     if len(sys.argv) < 2:
         print(
-            "usage: run-runtime-godot.py [godot [suites...]|smoke|steam-drill|steam-ext]",
+            "usage: run-runtime-godot.py "
+            "[godot [suites...]|smoke|steam-drill|steam-ext|native-ext LIBRARY [suites...]]",
             file=sys.stderr,
         )
         return 2
@@ -409,8 +483,11 @@ def main() -> int:
         return report(output, status)
     if sys.argv[1] == "steam-ext" and len(sys.argv) == 2:
         return steam_ext()
+    if sys.argv[1] == "native-ext" and len(sys.argv) >= 3:
+        return native_ext(sys.argv[2], sys.argv[3:])
     print(
-        "usage: run-runtime-godot.py [godot [suites...]|smoke|steam-drill|steam-ext]",
+        "usage: run-runtime-godot.py "
+        "[godot [suites...]|smoke|steam-drill|steam-ext|native-ext LIBRARY [suites...]]",
         file=sys.stderr,
     )
     return 2

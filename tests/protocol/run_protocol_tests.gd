@@ -12,6 +12,7 @@ const BinaryFrameTestsScript = preload("res://tests/protocol/binary_frame_tests.
 const CompactFrameTestsScript = preload("res://tests/protocol/compact_frame_tests.gd")
 const CompactCodecFrameTestsScript = preload("res://tests/protocol/compact_codec_frame_tests.gd")
 const ZstdCodecTestsScript = preload("res://tests/protocol/zstd_codec_tests.gd")
+const ZstdStreamTestsScript = preload("res://tests/protocol/zstd_stream_tests.gd")
 const SenderIndexTableTestsScript = preload("res://tests/protocol/sender_index_table_tests.gd")
 const V3ProtocolTestsScript = preload("res://tests/protocol/v3_protocol_tests.gd")
 const UpstreamSamplesTestsScript = preload("res://tests/protocol/upstream_samples_tests.gd")
@@ -64,6 +65,7 @@ func _helper_suites_are_loadable() -> bool:
 		["compact_frame_tests", CompactFrameTestsScript],
 		["compact_codec_frame_tests", CompactCodecFrameTestsScript],
 		["zstd_codec_tests", ZstdCodecTestsScript],
+		["zstd_stream_tests", ZstdStreamTestsScript],
 		["sender_index_table_tests", SenderIndexTableTestsScript],
 		["v3_protocol_tests", V3ProtocolTestsScript],
 		["upstream_samples_tests", UpstreamSamplesTestsScript],
@@ -144,6 +146,7 @@ func _run() -> void:
 	_failures.append_array(CompactFrameTestsScript.run())
 	_failures.append_array(CompactCodecFrameTestsScript.run())
 	_failures.append_array(ZstdCodecTestsScript.run())
+	_failures.append_array(ZstdStreamTestsScript.run())
 	_failures.append_array(SenderIndexTableTestsScript.run())
 	_failures.append_array(V3ProtocolTestsScript.run())
 	_failures.append_array(UpstreamSamplesTestsScript.run())

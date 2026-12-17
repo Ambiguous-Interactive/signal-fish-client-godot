@@ -70,8 +70,8 @@ func _test_batch_goldens() -> void:
 	_done()
 
 
-## This client has no zstd_stream decoder (slice B), so the stream vectors
-## only have to stay in the vendored file for it.
+## GDScript has no zstd_stream decoder: zstd_stream_tests.gd decodes these
+## vectors through the optional native extension.
 func _test_stream_goldens_are_present() -> void:
 	var goldens := _goldens()
 	var streams: Array = goldens.get("zstd_stream", [])

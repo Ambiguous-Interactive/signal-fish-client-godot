@@ -7,6 +7,7 @@ extends RefCounted
 
 const ClientScript = preload("res://addons/signal_fish/signal_fish_client.gd")
 const ConfigScript = preload("res://addons/signal_fish/signal_fish_config.gd")
+const SFGameDataCodecsScript = preload("res://addons/signal_fish/protocol/sf_game_data_codecs.gd")
 const SFTypesScript = preload("res://addons/signal_fish/protocol/sf_types.gd")
 const SFSessionTypesScript = preload("res://addons/signal_fish/protocol/sf_session_types.gd")
 const FakeTransport = preload("res://tests/transport/sf_fake_transport.gd")
@@ -78,7 +79,10 @@ func _test_request_is_recorded_only_after_authenticate_is_sent() -> void:
 	var data: Dictionary = authenticate["data"]
 	var tokens: Array = data["requested_capabilities"]
 	_assert_equal([COMPACT, "game_data_codecs"], tokens, "Authenticate carries the tokens")
-	_assert_equal([0.0], data["game_data_codecs"], "Authenticate lists zstd")
+	var local_ids := []
+	for id: int in SFGameDataCodecsScript.local_codec_ids():
+		local_ids.append(float(id))
+	_assert_equal(local_ids, data["game_data_codecs"], "Authenticate lists the local codecs")
 	sent.free()
 	_done()
 

@@ -1,0 +1,16 @@
+; Optional native zstd_stream for the Signal Fish addon (issue #601).
+; Install: copy this file and the bin folder to
+; res://addons/signal_fish_native/. The base addon works without it.
+[configuration]
+entry_symbol = "gdext_rust_init"
+compatibility_minimum = "4.3"
+reloadable = false
+
+[libraries]
+linux.x86_64 = "res://addons/signal_fish_native/bin/libsignal_fish_native.linux.x86_64.so"
+linux.arm64 = "res://addons/signal_fish_native/bin/libsignal_fish_native.linux.arm64.so"
+windows.x86_64 = "res://addons/signal_fish_native/bin/signal_fish_native.windows.x86_64.dll"
+macos = "res://addons/signal_fish_native/bin/libsignal_fish_native.macos.universal.dylib"
+android.arm64 = "res://addons/signal_fish_native/bin/libsignal_fish_native.android.arm64.so"
+android.x86_64 = "res://addons/signal_fish_native/bin/libsignal_fish_native.android.x86_64.so"
+ios.arm64 = "res://addons/signal_fish_native/bin/libsignal_fish_native.ios.arm64.dylib"

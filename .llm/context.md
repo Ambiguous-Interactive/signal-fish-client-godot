@@ -65,7 +65,7 @@ point here unless a tool requires a tiny wrapper format.
 
 | # | Decision | Choice |
 |---|---|---|
-| 1 | Implementation | Pure GDScript addon (no C#, no Rust/GDExtension). The Rust client is the behavioral reference only; the wire protocol is re-implemented in GDScript (zero compilation, web-export + drag-drop Asset Library friendly). |
+| 1 | Implementation | The addon stays pure GDScript and fully works without native code, and an OPTIONAL Rust GDExtension (`native/`) adds native zstd_stream; owner decision 2026-12-15 (signal-fish-server #2051). No C#. The Rust client is the behavioral reference; the wire protocol is re-implemented in GDScript (zero compilation, web-export + drag-drop Asset Library friendly for the base addon). |
 | 2 | Public API | Rich, typed, idiomatic API mirroring the Rust client: per-message methods + one snake_case signal per event, typed payload objects - not a thin `send_message(Dictionary)`. |
 | 3 | v1 scope | Everything: core + authority + spectators + reconnection/replay + MessagePack binary game data + an optional WebRTC P2P helper. |
 | 4 | Test framework | Deterministic custom `SceneTree` runners (`godot --headless --script`) with byte-pinned fixtures, injected clocks, and fake transports; no gdUnit4 (extra dependency + async harness without added coverage). |

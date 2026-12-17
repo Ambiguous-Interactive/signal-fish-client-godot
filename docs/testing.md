@@ -58,6 +58,26 @@ python3 -E scripts/run-runtime-checks.py smoke
 against a local RFC 6455 test server: open, echo round-trips, close
 handshakes in both directions, and refused-dial failure.
 
+### Native zstd_stream extension (opt-in)
+
+```bash
+cargo build --release --manifest-path native/Cargo.toml
+python3 -E scripts/run-runtime-godot.py native-ext native/target/release/libsignal_fish_native.so
+```
+
+`native-ext` is never part of `all`. It copies the built library and
+`signal_fish_native.gdextension` into fresh project copies, registers the
+extension, and runs every suite with `SF_EXPECT_NATIVE=1`. Then a library
+that does not load fails the run. Without the extension the
+`zstd_stream` tests skip. Name suites after the library to run fewer.
+Linux only.
+
+The `Native Extension` workflow builds the library for each platform in
+the `.gdextension` file, runs the Rust tests, Clippy and rustfmt, and runs
+`native-ext` on Linux x86_64 with Godot 4.3, 4.4.1 and 4.7.2. Its
+`signal_fish_native` artifact holds the `.gdextension` file and every
+library.
+
 ## Type strictness
 
 Every GDScript warning class the engine matrix registers is pinned to error

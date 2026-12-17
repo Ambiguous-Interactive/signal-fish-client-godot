@@ -29,6 +29,13 @@ released version.
   bytes. When the transport is busy, the batch stays held and the client
   tries again at the next poll, tick or flush (#601).
 
+- Optional native `zstd_stream`: a Rust GDExtension in `native/` adds the
+  `SignalFishZstdStream` class. With it installed, reliable broadcasts use
+  `zstd_stream` when every other room member decodes it. A stream payload
+  has the same size limit as a batch. A held stream frame that the
+  transport refuses as busy goes again as it is. The addon works as before
+  without it (#601).
+
 - Request Mesh + WebRTC for a finalized relay room and observe success or refusal.
 
 - Send binary game data to one seated peer on compatible servers.

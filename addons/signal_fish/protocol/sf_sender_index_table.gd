@@ -283,6 +283,26 @@ func resolve(index: int, seq: int, broadcast: bool) -> Dictionary:
 	return {"ok": true, "player_id": entry.player_id, "epoch": entry.epoch}
 
 
+## Whether frames or gaps already cover the broadcast [param seq] of
+## [param index]: a frame with it is a replay.
+func covers(index: int, seq: int) -> bool:
+	var entry: _Entry = _entries.get(index)
+	return entry != null and entry.covers(seq)
+
+
+## The index of the incarnation [param epoch] of [param player_id], or -1.
+## Without a u32 epoch it is the newest live index.
+func index_of(player_id: String, epoch: Variant) -> int:
+	var wanted := _wire_u32(epoch)
+	if wanted < 0:
+		return live_index_of(player_id)
+	for index: int in _player_indexes(player_id):
+		var entry: _Entry = _entries[index]
+		if entry.epoch == wanted:
+			return index
+	return -1
+
+
 static func _wire_u32(value: Variant) -> int:
 	if not SFTypeUtils.is_integral_number(value):
 		return -1
@@ -452,6 +472,15 @@ class _Entry:
 			if seq <= _to[position] + 1 and seq + 1 >= _from[position]:
 				return false
 		return true
+
+	## Whether the cursor or a pending range holds [param seq].
+	func covers(seq: int) -> bool:
+		if seq <= cursor:
+			return true
+		for position: int in _from.size():
+			if seq >= _from[position] and seq <= _to[position]:
+				return true
+		return false
 
 	## Covers the nonnegative range [param from_seq] to [param to_seq]. The
 	## owner checks the pending-range bound first.

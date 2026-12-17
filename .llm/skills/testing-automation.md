@@ -149,6 +149,8 @@ Opt-in Steam lanes, never part of `all`: `steam-ext` (issue #317) pins
 Godot 4.4.1 + GodotSteam 4.21 GDExtension in fresh copies and runs the
 groundwork plus every suite with it; `steam-drill` (issue #318) runs the
 live-drill checklist loopback (#315), pending live without a Steam seat.
+`run-runtime-godot.py native-ext LIBRARY` (issue #601) installs a built
+zstd_stream GDExtension in fresh copies; `SF_EXPECT_NATIVE=1` fails a no-load.
 The `godot` subcommand accepts suite names (`protocol transport
 client binary reconnect demo_boot p2p_boot`); one explicit suite runs warm
 in-tree against the live `.godot` cache for fast local iteration, while
