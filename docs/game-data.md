@@ -138,12 +138,17 @@ A compact connection also compresses binary game data. The server needs
 `protocol.enable_game_data_codecs` too. You do not change your code.
 
 - With `compact_game_data` in `requested_capabilities`, the client also
-  requests `game_data_codecs`. It decodes `zstd` (codec id 0) only.
+  requests `game_data_codecs`. It offers `zstd` (codec id 0). With the
+  optional native extension it also offers `zstd_stream` (codec id 1).
+  See [Native zstd_stream](#native-zstd_stream).
 - To send no codec request, set `config.game_data_codecs = false`. Do not
   add the `game_data_codecs` token yourself: the configuration refuses it.
 - The client uses codecs only after `protocol_info` accepts them.
 
-Outbound, the client compresses a binary send with `zstd` when all of
+Outbound, a reliable broadcast uses `zstd_stream` when the extension is
+present and every other player and spectator lists it and uses the same
+game-data format (see [Native zstd_stream](#native-zstd_stream)).
+Otherwise the client compresses a binary send with `zstd` when all of
 these are true:
 
 - Every other player and spectator in the room lists `zstd` and uses the
@@ -164,9 +169,9 @@ more than 4,096 messages. A refused frame emits
 
 Limits:
 
-- GDScript has no zstd stream API, so the client does not offer
-  `zstd_stream` (codec id 1). The server then sends it no stream frame,
-  and other SDKs in its room use `zstd` for all senders.
+- GDScript has no zstd stream API. Without the native extension the
+  client does not offer `zstd_stream`. The server then sends it no stream
+  frame, and other SDKs in its room use `zstd` for all senders.
 - `PackedByteArray.compress` uses the one-shot zstd API. The
   `compression/formats/zstd/*` project settings for long-distance matching
   and the window log do not change its frames. Only the compression level
@@ -174,8 +179,72 @@ Limits:
 - On a codec connection an `UNSUPPORTED_GAME_DATA_FORMAT` error tells of a
   frame that the server withheld from this client. The client then keeps
   its game-data format.
-- The client ignores `GameDataCodecResyncRequested`. The server sends it
-  only to a `zstd_stream` sender.
+- Without the extension the client ignores
+  `GameDataCodecResyncRequested`. The server sends it only to a
+  `zstd_stream` sender.
+
+### Native zstd_stream
+
+`zstd_stream` keeps one zstd stream for each sender, so a frame can refer
+to the frames before it. Repeated game state then compresses to a few
+bytes. GDScript cannot do this, so an optional Rust GDExtension adds it.
+The addon stays pure GDScript and works the same without it.
+
+Install: put `signal_fish_native.gdextension` in
+`res://addons/signal_fish_native/` and the libraries in its `bin` folder,
+with the file names that the `.gdextension` file gives. The
+`signal_fish_native` artifact of the `Native Extension` workflow holds
+this folder. The addon finds the `SignalFishZstdStream` class at run time.
+It needs Godot 4.3 or later.
+
+| Platform | Library                                          |
+| -------- | ------------------------------------------------ |
+| Linux    | x86_64, arm64                                    |
+| Windows  | x86_64                                           |
+| macOS    | universal (x86_64 and arm64)                     |
+| Android  | arm64, x86_64                                    |
+| iOS      | arm64                                            |
+| Web      | none: the addon uses `zstd` only (see the notes) |
+
+To build the library for your own platform (Rust 1.94 or later):
+
+```sh
+cargo build --release --manifest-path native/Cargo.toml
+```
+
+Then copy it from `native/target/release/` to the `bin` folder under the
+name for your platform, for example
+`libsignal_fish_native.linux.x86_64.so`.
+
+With the extension:
+
+- A reliable broadcast uses `zstd_stream` when every other member lists
+  it and uses the same format. `latest`, `volatile` and addressed sends
+  use `zstd` as before.
+- A payload below 16 bytes goes plain. A payload above the server's
+  payload cap less a margin goes as `zstd` or plain. Once encoded, a
+  stream body always goes out, also when it does not shrink.
+- A batch on the stream is always one frame.
+- The stream resets after your join, after a member with codecs joins or
+  reconnects, after a resync request, after any server error, after a
+  send that fails, and after a reliable broadcast that could not use the
+  stream. A reset names the highest room index that the client knows.
+- A stream body from a sender that does not decode, or an
+  `unsupported_format` gap from a sender whose stream the client holds,
+  starts a recovery: the client drops that sender's stream, ignores its
+  stream frames until its next reset, and sends `GameDataCodecResync`
+  every second until the reset comes. A sender that left starts no
+  recovery.
+- A stream frame with a `seq` that the client already has is refused with
+  `protocol_error`, and the stream stays intact.
+
+Notes:
+
+- Web: the extension has no web library yet. A web export with the
+  folder present completes with a warning. Add
+  `addons/signal_fish_native/*` to the web preset's exclude filter.
+- `run-runtime-godot.py native-ext LIBRARY` runs the test suites with a
+  built library.
 
 ### Batching
 
@@ -199,7 +268,7 @@ client.flush_game_data()  # send what waits
   another class, key or recipient sends the batch first.
 - Any other message (`send_game_data`, `ping`, `leave_room` and the rest)
   and `close` send the batch first, so the server gets your calls in order.
-- The client batches only when the room selects `zstd`. Otherwise each
+- The client batches only when the room selects a codec. Otherwise each
   send goes at once.
 - A batch stays below the server's payload cap for the format (64 KiB when
   `ProtocolInfo` names none) less a margin, below 1 MiB, and at 4,096
@@ -207,8 +276,8 @@ client.flush_game_data()  # send what waits
 - A batch frame is at most 65,534 bytes, also when you raise
   `max_outbound_frame_bytes`. Godot's `WebSocketPeer` keeps a 65,535-byte
   outbound buffer by default, so it cannot send a larger frame.
-- When the batch frame is not smaller on the wire than the single frames,
-  the client sends the single frames.
+- When a `zstd` batch frame is not smaller on the wire than the single
+  frames, the client sends the single frames.
 - `WINDOW` ages the batch in the client's `_process`, so a batch waits
   for the first frame at or after the delay. Keep the client in the scene
   tree, or call `flush_game_data()` yourself.

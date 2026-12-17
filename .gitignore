@@ -55,3 +55,8 @@ GODOT_CONTRIBUTING.md
 # Node packages for local browser checks. Keep the tracked .gdignore so
 # Godot skips Playwright SVGs during editor import.
 node_modules/
+
+# The optional native extension, installed for a local check (#601).
+/addons/signal_fish_native/
+# Cargo output of the optional native extension (#601).
+/native/target/

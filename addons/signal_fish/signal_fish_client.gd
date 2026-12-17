@@ -548,10 +548,13 @@ func _send_compact_item(item: Dictionary, action: String) -> Error:
 ## Sends one framed item. Appends the error to report to [param reasons],
 ## except for OK and ERR_BUSY.
 func _transmit(item: Dictionary, action: String, reasons: PackedStringArray) -> Error:
+	if item.has("warning"):
+		SFLogScript.warn("%s: %s; sent without a codec" % [action, item["warning"]], _secrets)
 	if item.has("error"):
 		reasons.append("%s: %s" % [action, item["error"]])
 		return ERR_UNAVAILABLE
 	var frame: PackedByteArray = item["frame"]
+	var error := ERR_INVALID_DATA
 	if frame.size() > _config.max_outbound_frame_bytes:
 		reasons.append(
 			(
@@ -559,10 +562,13 @@ func _transmit(item: Dictionary, action: String, reasons: PackedStringArray) -> 
 				% [action, frame.size(), _config.max_outbound_frame_bytes]
 			)
 		)
-		return ERR_INVALID_DATA
-	var error := transport.send_binary(frame)
-	if error != OK and error != ERR_BUSY:
-		reasons.append("%s send failed: %s" % [action, error_string(error)])
+	else:
+		error = transport.send_binary(frame)
+		if error != OK and error != ERR_BUSY:
+			reasons.append("%s send failed: %s" % [action, error_string(error)])
+	if error != OK and item.get("stream", false):
+		# The stream body never reached the wire.
+		_compact.codecs.force_stream_reset()
 	return error
 
 
@@ -782,6 +788,8 @@ func _process(delta: float) -> void:
 		poll()
 	if _compact.tick_batch(delta) and _connection_state == ConnectionState.CONNECTED:
 		flush_game_data()
+	_compact.codecs.tick(delta)
+	_send_codec_resyncs()
 	_tick_heartbeat(delta)
 	if countdown_armed and _reconnect_timer_running:
 		_reconnect_delay_remaining -= delta
@@ -1038,11 +1046,20 @@ func _on_transport_packet(payload: PackedByteArray, is_text: bool) -> void:
 		return
 	if not is_text:
 		_handle_binary_frame(payload)
-		return
-	var event: SFTypesScript.DecodedEvent = SFEventsScript.decode_text(
-		payload.get_string_from_utf8()
-	)
-	_handle_event(event)
+	else:
+		var event: SFTypesScript.DecodedEvent = SFEventsScript.decode_text(
+			payload.get_string_from_utf8()
+		)
+		_handle_event(event)
+	_send_codec_resyncs()
+
+
+## Sends the [code]GameDataCodecResync[/code] requests of stream recoveries.
+func _send_codec_resyncs() -> void:
+	var index := _compact.codecs.take_resync()
+	while index >= 0 and _connection_state == ConnectionState.CONNECTED:
+		_send_envelope(SFMessagesScript.game_data_codec_resync(index), "game_data_codec_resync")
+		index = _compact.codecs.take_resync()
 
 
 func _handle_binary_frame(payload: PackedByteArray) -> void:
@@ -1412,8 +1429,11 @@ func _handle_event(event: SFTypesScript.DecodedEvent) -> void:
 			_remove_spectator(spectator_id)
 			spectator_disconnected.emit(spectator_id, event.args[1], event.args[2])
 		&"game_data_codec_resync_requested":
-			pass  # A zstd-only client has no stream to reset.
+			var by: int = event.args[0]
+			_compact.codecs.resync_requested(by)
 		&"server_error":
+			# The server ends the stream at each refused codec frame.
+			_compact.codecs.server_error()
 			# On a codec connection the error notes a frame withheld from
 			# this client, not a refused format (server #2057).
 			if (

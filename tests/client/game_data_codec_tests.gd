@@ -8,6 +8,7 @@ const ClientScript = preload("res://addons/signal_fish/signal_fish_client.gd")
 const ConfigScript = preload("res://addons/signal_fish/signal_fish_config.gd")
 const Frames = preload("res://addons/signal_fish/protocol/sf_compact_frames.gd")
 const Codec = preload("res://addons/signal_fish/protocol/sf_zstd_codec.gd")
+const Codecs = preload("res://addons/signal_fish/protocol/sf_game_data_codecs.gd")
 const SFMessagesScript = preload("res://addons/signal_fish/protocol/sf_messages.gd")
 const SFTypesScript = preload("res://addons/signal_fish/protocol/sf_types.gd")
 const SFSessionTypesScript = preload("res://addons/signal_fish/protocol/sf_session_types.gd")
@@ -91,8 +92,11 @@ func run_all() -> void:
 
 
 func _test_codecs_are_requested_with_compact() -> void:
+	var local_ids := []
+	for id: int in Codecs.local_codec_ids():
+		local_ids.append(float(id))
 	var rows := [
-		[[COMPACT], true, [COMPACT, CODECS], [0.0]],
+		[[COMPACT], true, [COMPACT, CODECS], local_ids],
 		[[COMPACT], false, [COMPACT], null],
 		[[ADDRESSED], true, [ADDRESSED], null],
 	]
@@ -161,10 +165,14 @@ func _test_bad_codec_echoes_are_violations() -> void:
 		[[COMPACT], [COMPACT], [0], "listed game_data_codecs without the game_data_codecs"],
 		[[COMPACT], [COMPACT, CODECS], null, "without listing the accepted codec ids"],
 		[[COMPACT], [COMPACT, CODECS], [], "without listing the accepted codec ids"],
-		[[COMPACT], [COMPACT, CODECS], [1], "accepted codec id 1, which this client did not"],
-		[[COMPACT], [COMPACT, CODECS], [0, 1], "accepted codec id 1, which this client did not"],
+		[[COMPACT], [COMPACT, CODECS], [2], "accepted codec id 2, which this client did not"],
+		[[COMPACT], [COMPACT, CODECS], [0, 2], "accepted codec id 2, which this client did not"],
 		[[], [COMPACT, CODECS], [0], "enabled unrequested compact_game_data"],
 	]
+	if not Codecs.has_native_stream():
+		# Without the native extension this client does not offer zstd_stream.
+		rows.append([[COMPACT], [COMPACT, CODECS], [1], "accepted codec id 1, which this client"])
+		rows.append([[COMPACT], [COMPACT, CODECS], [0, 1], "accepted codec id 1, which this"])
 	for row: Array in rows:
 		var requested: Array = row[0]
 		var echoed: Array = row[1]

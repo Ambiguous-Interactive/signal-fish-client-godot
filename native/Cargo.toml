@@ -1,0 +1,50 @@
+[package]
+name = "signal-fish-native"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.94.0"
+license = "MIT"
+publish = false
+description = "Optional native zstd_stream codec for the Signal Fish Godot addon"
+repository = "https://github.com/Ambiguous-Interactive/signal-fish-client-godot"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies.godot]
+# MPL-2.0. The Godot 4.3 API keeps the library loadable on Godot 4.3 and later.
+version = "=0.5.5"
+default-features = false
+features = ["api-4-3", "lazy-function-tables"]
+
+[dependencies.signal-fish-codec]
+# MIT. Not on crates.io yet, so it is pinned to a full commit on the main
+# branch of the public Rust SDK (signal-fish-client-rust #319).
+git = "https://github.com/Ambiguous-Interactive/signal-fish-client-rust"
+rev = "9a202d0495ac822cd5848208e821ea7cc0b6f897"
+
+[dev-dependencies]
+# Reads the vendored decode goldens in tests/fixtures/codec_goldens.json.
+serde_json = "1.0"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = "debuginfo"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+dbg_macro = "deny"
+exit = "deny"
+mem_forget = "deny"
+
+[lints.rust]
+# Only the GDExtension entry point is unsafe; it allows it locally.
+unsafe_code = "deny"
