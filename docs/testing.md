@@ -56,7 +56,8 @@ python3 -E scripts/run-runtime-checks.py smoke
 
 `smoke` is never part of `all`. It drives a real `WebSocketPeer` round-trip
 against a local RFC 6455 test server: open, echo round-trips, close
-handshakes in both directions, and refused-dial failure.
+handshakes in both directions, a message above Godot's default inbound
+buffer (#605), and refused-dial failure.
 
 ### Native zstd_stream extension (opt-in)
 
@@ -1545,8 +1546,9 @@ The active-gameplay driver also accepts these comparison controls:
 - `--receive-pause-ms 100`: hold engine polling after each mesh generation opens.
   Other application and mesh work continues. Zero leaves polling unchanged.
 - `--inbound-buffer-bytes` and `--max-queued-packets`: set the engine capacities.
-  Zero preserves each engine's default. A Web property value does not establish
-  the browser's backing queue capacity.
+  Zero keeps the SDK receive size (`max_inbound_frame_bytes`, #605) and the
+  engine's packet count. A Web property value does not establish the browser's
+  backing queue capacity.
 
 Add `--relay-credit-transport app-ack --relay-credit-bytes 32768` for an
 application ACK comparison. Each receiver sends a cumulative exact-prefix

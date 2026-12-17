@@ -493,7 +493,7 @@ def main() -> int:
     if 0 < args.relay_credit_bytes < 4096:
         parser.error("Relay credit must admit at least one 4096-byte body")
     if args.inbound_buffer_bytes < 0 or args.max_queued_packets < 0:
-        parser.error("Receive capacity must be nonnegative; zero uses the engine default")
+        parser.error("Receive capacity must be nonnegative; zero uses the SDK default")
     if 0 < args.inbound_buffer_bytes < 4096:
         parser.error("Receive capacity must admit a 4096-byte body and one packet")
     if args.runtime in ("all", "native") and args.native_extension is None:

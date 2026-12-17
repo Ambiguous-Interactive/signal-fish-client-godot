@@ -7,10 +7,19 @@ const SFWebSocketPeerAdapterScript = preload(
 	"res://addons/signal_fish/transport/sf_websocket_peer_adapter.gd"
 )
 const DEFAULT_MAX_PACKETS_PER_POLL := 64
+## Godot's default [member WebSocketPeer.inbound_buffer_size].
+const ENGINE_INBOUND_BUFFER_BYTES := 65535
 const SESSION_RESET_CLOSE_CODE := 1000
 const SESSION_RESET_CLOSE_REASON := "transport session reset"
 
 var max_packets_per_poll := DEFAULT_MAX_PACKETS_PER_POLL
+## The largest inbound message, in bytes, that the next dial accepts. The
+## transport sets [member WebSocketPeer.inbound_buffer_size] to it before
+## the peer connects. Godot refuses a larger message, and allocates two to
+## three times this value for each connection. [code]0[/code] (default)
+## keeps Godot's default of 65,535 bytes. [SignalFishClient] sets it from
+## [member SignalFishConfig.max_inbound_frame_bytes] (issue #605).
+var inbound_buffer_bytes := 0
 ## Optional outbound backpressure cap for direct transport users: with more
 ## than this many engine-buffered bytes, sends drop with `ERR_BUSY` and the
 ## session stays live instead of an engine send failure ending it on web.
@@ -46,6 +55,8 @@ func connect_to_url(url: String) -> Error:
 		return ERR_INVALID_PARAMETER
 
 	_peer = _make_peer()
+	if inbound_buffer_bytes > 0:
+		_peer.set_inbound_buffer_size(inbound_buffer_bytes)
 	var error: Error = _peer.connect_to_url(url)
 	if error != OK:
 		_fail_current_session("failed to connect WebSocket: %s" % error_string(error))

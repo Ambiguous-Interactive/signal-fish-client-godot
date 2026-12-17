@@ -16,6 +16,11 @@ func connect_to_url(url: String) -> Error:
 	return _peer.connect_to_url(url)
 
 
+## The engine applies the size at the next connect only.
+func set_inbound_buffer_size(bytes: int) -> void:
+	_peer.inbound_buffer_size = bytes
+
+
 func poll() -> void:
 	_peer.poll()
 

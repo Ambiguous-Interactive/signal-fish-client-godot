@@ -27,6 +27,8 @@ enum GameDataBatching {
 const SFTypesScript = preload("res://addons/signal_fish/protocol/sf_types.gd")
 const SFSessionTypesScript = preload("res://addons/signal_fish/protocol/sf_session_types.gd")
 const GAME_DATA_CODECS_CAPABILITY := "game_data_codecs"
+## The protocol bound of [code]max_outbound_message_size[/code].
+const MAX_INBOUND_FRAME_BYTES := 67108864
 
 ## Public application identifier. Safe to ship in game builds.
 @export var app_id: String = ""
@@ -64,7 +66,14 @@ const GAME_DATA_CODECS_CAPABILITY := "game_data_codecs"
 ## Disable to drive polling manually (headless tests, custom loops).
 @export var auto_poll: bool = true
 
-## Drop inbound frames larger than this before any decode work.
+## The largest inbound frame, in bytes, 1 to 67,108,864. The client drops a
+## larger frame before any decode work. The WebSocket transport also sets
+## Godot's receive buffer to this value (at least 65,535 bytes) before it
+## connects, and Godot refuses a larger message. The default covers relayed
+## game data from a server with default limits. For larger frames, such as
+## big room snapshots, raise it up to the server's
+## [code]max_outbound_message_size[/code] (8 MiB by default). Godot allocates
+## two to three times this value for each connection (issue #605).
 @export var max_inbound_frame_bytes: int = 262144
 
 ## Refuse to send when the transport has more than this many bytes queued.
@@ -197,8 +206,8 @@ func validation_error() -> String:
 		if not format_error.is_empty():
 			return format_error
 	var cap_error := ""
-	if max_inbound_frame_bytes <= 0:
-		cap_error = "max_inbound_frame_bytes must be positive"
+	if max_inbound_frame_bytes <= 0 or max_inbound_frame_bytes > MAX_INBOUND_FRAME_BYTES:
+		cap_error = "max_inbound_frame_bytes must be in range 1..%d" % MAX_INBOUND_FRAME_BYTES
 	elif max_buffered_bytes <= 0:
 		cap_error = "max_buffered_bytes must be positive"
 	elif max_outbound_frame_bytes <= 0:

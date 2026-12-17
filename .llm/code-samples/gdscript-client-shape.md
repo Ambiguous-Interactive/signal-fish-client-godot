@@ -200,7 +200,8 @@ steam.stop()
 - One outbound frame over `max_outbound_frame_bytes` -> `ERR_INVALID_DATA` +
   `protocol_error`, nothing queued (64 KiB default = upstream server
   default).
-- Frames over `max_inbound_frame_bytes` are dropped with `protocol_error`.
+- Frames over `max_inbound_frame_bytes` are dropped with `protocol_error`;
+  it also sizes the engine inbound buffer before the dial (#605).
 - Malformed input never crashes: decode failures emit `protocol_error` and
   keep the connection.
 - Auto-reconnect (opt-in) retries abnormal terminations with exponential

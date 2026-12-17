@@ -64,6 +64,7 @@ func _run() -> void:
 		_test_handler_close_at_closed_terminates_outside_handlers,
 		_test_preopen_close_keeps_the_caller_reason_regardless_of_engine_timing,
 		_test_websocket_nonpositive_drain_cap_clamps_to_one,
+		_test_websocket_inbound_buffer_applies_before_connect,
 		_test_websocket_buffered_send_cap_drops_without_failing,
 		_test_native_send_capacity_preserves_session,
 		_test_websocket_send_error_platform_policy,
@@ -906,6 +907,38 @@ func _test_preopen_close_keeps_the_caller_reason_regardless_of_engine_timing() -
 			relay_failures[1], "relay gave up", "relay-closed pre-open keeps the relay reason"
 		)
 	_done()
+
+
+## Issue #605: Godot reads `inbound_buffer_size` only when the peer connects.
+## The default 65,535 bytes refused relayed frames from a default server.
+func _test_websocket_inbound_buffer_applies_before_connect() -> void:
+	var engine_default := WebSocketPeer.new().inbound_buffer_size
+	_assert_equal(65535, engine_default, "Godot default inbound buffer")
+	for row: Array in [[0, engine_default], [65560, 65560], [262144, 262144]]:
+		var transport := InboundRecordingTransport.new()
+		transport.inbound_buffer_bytes = row[0]
+		var label := "inbound_buffer_bytes %d" % row[0]
+		_assert_equal(OK, transport.connect_to_url("ws://example.test/socket"), label + " connect")
+		_assert_equal(row[1], transport.peer.size_at_connect, label + " engine size at connect")
+	_done()
+
+
+class InboundRecordingPeer:
+	extends "res://addons/signal_fish/transport/sf_websocket_peer_adapter.gd"
+	var size_at_connect := -1
+
+	func connect_to_url(_url: String) -> Error:
+		size_at_connect = _peer.inbound_buffer_size
+		return OK
+
+
+class InboundRecordingTransport:
+	extends "res://addons/signal_fish/transport/sf_websocket_transport.gd"
+	var peer := InboundRecordingPeer.new()
+
+	# gdscript-private-helper: allow _make_peer
+	func _make_peer() -> SFWebSocketPeerAdapterScript:
+		return peer
 
 
 ## Issue #343: a non-positive `max_packets_per_poll` used to disable the

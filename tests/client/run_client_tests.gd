@@ -116,6 +116,7 @@ func _run() -> void:
 		_test_roster_accessors_are_copies,
 		_test_failures_clean_up_and_failed_open_surfaces_reason,
 		_test_frame_cap_drops_oversized_and_binary_frames,
+		_test_frame_cap_sizes_engine_receive_buffer,
 		_test_duplicate_key_frame_fails_closed,
 		_test_near_valid_text_frames_keep_session,
 		_test_mixed_content_guard_is_data_driven,
@@ -170,6 +171,14 @@ func _test_configure_validation() -> void:
 	config.max_outbound_frame_bytes = 65536
 	config.max_inbound_frame_bytes = -1
 	_assert_equal(ERR_INVALID_DATA, client.configure(config), "negative frame cap rejected")
+	# Issue #605: the cap sizes the engine buffer; the protocol bound is 64 MiB.
+	config.max_inbound_frame_bytes = 67108865
+	_assert_equal(ERR_INVALID_DATA, client.configure(config), "frame cap over 64 MiB rejected")
+	_assert_string_contains(
+		config.validation_error(), "max_inbound_frame_bytes must be in range 1..67108864", "range"
+	)
+	config.max_inbound_frame_bytes = 67108864
+	_assert_equal(OK, client.configure(config), "64 MiB frame cap accepted")
 	config.max_inbound_frame_bytes = 32
 	config.max_inbound_packets_per_poll = 0
 	_assert_equal(ERR_INVALID_DATA, client.configure(config), "zero packet cap rejected")
@@ -1351,6 +1360,25 @@ func _test_frame_cap_drops_oversized_and_binary_frames() -> void:
 ## protocol_error, connection and room state untouched.
 
 
+## Issue #605: the client sizes Godot's receive buffer from the frame cap
+## before the dial, never below Godot's default of 65,535 bytes.
+func _test_frame_cap_sizes_engine_receive_buffer() -> void:
+	_assert_equal(262144, SignalFishConfigScript.new().max_inbound_frame_bytes, "default cap")
+	for row: Array in [[0, 262144], [8388608, 8388608], [32, 65535]]:
+		var config := _make_config()
+		if row[0] > 0:
+			config.max_inbound_frame_bytes = row[0]
+		var client := SignalFishClientScript.new()
+		_assert_equal(OK, client.configure(config), "configure")
+		var transport := InboundSizeTransport.new()
+		client.transport = transport
+		var label := "frame cap %d" % config.max_inbound_frame_bytes
+		_assert_equal(OK, client.connect_to_server("ws://example.test/socket"), label + " connect")
+		_assert_equal(row[1], transport.peer.inbound_buffer_size_at_connect, label + " engine size")
+		client.free()
+	_done()
+
+
 func _test_duplicate_key_frame_fails_closed() -> void:
 	var client := _make_in_room_client()
 	var fake: SFFakeTransportScript = client.transport
@@ -1622,6 +1650,16 @@ func _peer_connection() -> Dictionary:
 
 func _room_joined_data(overrides: Dictionary = {}) -> Dictionary:
 	return ClientFixtures.room_joined_data(overrides)
+
+
+class InboundSizeTransport:
+	extends "res://addons/signal_fish/transport/sf_websocket_transport.gd"
+	const PeerScript = preload("res://tests/transport/test_websocket_peer_adapter.gd")
+	var peer := PeerScript.new()
+
+	# gdscript-private-helper: allow _make_peer
+	func _make_peer() -> SFWebSocketPeerAdapterScript:
+		return peer
 
 
 class PollCountingTransport:

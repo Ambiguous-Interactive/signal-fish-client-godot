@@ -951,6 +951,10 @@ func _wire_transport_signals() -> void:
 	transport.failed.connect(_on_transport_failed)
 	if transport.get("max_packets_per_poll") != null:
 		transport.set("max_packets_per_poll", _config.max_inbound_packets_per_poll)
+	# Never below Godot's default, so a small cap still drops with protocol_error (#605).
+	if transport.get("inbound_buffer_bytes") != null:
+		var engine_floor := SFWebSocketTransportScript.ENGINE_INBOUND_BUFFER_BYTES
+		transport.set("inbound_buffer_bytes", maxi(_config.max_inbound_frame_bytes, engine_floor))
 
 
 func _on_transport_opened() -> void:
