@@ -39,6 +39,7 @@ func run_all() -> void:
 		_test_gaps_cover_the_departed_tail,
 		_test_a_frame_never_covers_the_hole_before_it,
 		_test_frames_past_a_hole_merge_into_one_range,
+		_test_a_bridging_range_merges_both_neighbors,
 		_test_coverage_keeps_64_bit_ranges,
 		_test_pending_ranges_are_kept_up_to_the_bound,
 		_test_a_report_past_the_range_bound_is_refused,
@@ -304,6 +305,22 @@ func _test_a_report_past_the_range_bound_is_refused() -> void:
 	var next := table.resolve(3, 1, true)
 	_assert_equal(true, next["ok"], "a frame at the cursor still resolves")
 	_assert_equal(Table.MAX_PENDING_RANGES - 1, table.pending_ranges(), "seq 1 absorbs a range")
+	_done()
+
+
+func _test_a_bridging_range_merges_both_neighbors() -> void:
+	var table := Table.new()
+	table.replace(_players([_player(PLAYER_A, 1, 0, 3)]))
+	table.record_gaps(_gaps([[PLAYER_A, 1, 2, 2], [PLAYER_A, 1, 4, 4], [PLAYER_A, 1, 8, 9]]))
+	_assert_equal(3, table.pending_ranges(), "three disjoint ranges")
+	table.record_gaps(_gaps([[PLAYER_A, 1, 3, 3]]))
+	_assert_equal(2, table.pending_ranges(), "3 bridges 2 and 4 into one range")
+	table.resolve(3, 7, true)
+	_assert_equal(2, table.pending_ranges(), "frame 7 joins the range at 8..9")
+	table.record_gaps(_gaps([[PLAYER_A, 1, 5, 6]]))
+	_assert_equal(1, table.pending_ranges(), "5..6 bridges 2..4 and 7..9")
+	table.resolve(3, 1, true)
+	_assert_equal(0, table.pending_ranges(), "seq 1 absorbs the single range")
 	_done()
 
 

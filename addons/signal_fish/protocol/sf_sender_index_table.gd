@@ -449,13 +449,22 @@ class _Entry:
 			cursor = to_seq
 			_absorb()
 			return
-		for position: int in _from.size():
-			if from_seq <= _to[position] + 1 and to_seq + 1 >= _from[position]:
-				_from[position] = mini(_from[position], from_seq)
-				_to[position] = maxi(_to[position], to_seq)
-				return
-		_from.append(from_seq)
-		_to.append(to_seq)
+		# Merge every range that the new span touches. A merge can widen
+		# the span to reach a range that an earlier pass skipped.
+		var low := from_seq
+		var high := to_seq
+		var merged := true
+		while merged:
+			merged = false
+			for position: int in range(_from.size() - 1, -1, -1):
+				if low <= _to[position] + 1 and high + 1 >= _from[position]:
+					low = mini(low, _from[position])
+					high = maxi(high, _to[position])
+					_from.remove_at(position)
+					_to.remove_at(position)
+					merged = true
+		_from.append(low)
+		_to.append(high)
 
 	func _absorb() -> void:
 		var absorbed := true
