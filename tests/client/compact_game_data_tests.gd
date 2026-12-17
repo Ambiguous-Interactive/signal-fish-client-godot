@@ -41,6 +41,7 @@ static func run() -> Array[String]:
 func run_all() -> void:
 	var cases: Array[Callable] = [
 		_test_request_is_recorded_only_after_authenticate_is_sent,
+		_test_a_stale_authenticate_keeps_the_redial_request,
 		_test_echo_negotiates_compact_frames,
 		_test_unrequested_or_pre_v3_echo_is_a_violation,
 		_test_every_protocol_info_has_its_echo_checked,
@@ -52,6 +53,7 @@ func run_all() -> void:
 		_test_addressed_compact_frames,
 		_test_lifecycle_messages_drive_the_table,
 		_test_snapshots_must_name_every_index,
+		_test_the_table_follows_the_kept_roster,
 		_test_table_clears_on_room_exit_and_connection_end,
 		_test_reconnected_snapshot_replaces_the_table,
 		_test_binary_before_protocol_info_is_dropped,
@@ -75,6 +77,38 @@ func _test_request_is_recorded_only_after_authenticate_is_sent() -> void:
 	var data: Dictionary = authenticate["data"]
 	_assert_equal([COMPACT], data["requested_capabilities"], "Authenticate carries the token")
 	sent.free()
+	_done()
+
+
+## A handler can redial while the first Authenticate send fails. The failed
+## send must not clear the request of the new connection.
+func _test_a_stale_authenticate_keeps_the_redial_request() -> void:
+	var client := _client(_config("message_pack", [COMPACT]))
+	var first: FakeTransport = client.transport
+	first.fail_on_send = true
+	var redials: Array[FakeTransport] = []
+	client.connection_failed.connect(
+		func(_error: String) -> void:
+			if not redials.is_empty():
+				return
+			var second := FakeTransport.new()
+			redials.append(second)
+			client.transport = second
+			_assert_equal(OK, client.connect_to_server("ws://example.test/socket"), "redial")
+			second.inject_open()
+	)
+	first.inject_open()
+	_assert_equal(1, redials.size(), "the failed send redialed once")
+	_assert_equal(1, redials[0].sent_text.size(), "the redial sent its Authenticate")
+	_assert_equal(true, client._compact.requested, "the redial keeps its request")
+	var errors := _errors(client)
+	redials[0].inject_server_message(
+		{"type": "Authenticated", "data": Fixtures.authenticated_data()}
+	)
+	_inject_protocol_info(client, 3, [COMPACT])
+	_assert_equal([], errors, "the echo on the redial is not unrequested")
+	_assert_equal(true, client.has_compact_game_data(), "the redial negotiates compact")
+	client.free()
 	_done()
 
 
@@ -390,6 +424,23 @@ func _test_snapshots_must_name_every_index() -> void:
 	_inject(client, "04 01 01 " + MSGPACK)
 	_assert_equal(PLAYER_B, _sender(events, 0), "refused snapshots keep the table")
 	_assert_equal(5, errors.size(), "the kept index still resolves")
+	client.free()
+	_done()
+
+
+## The client keeps the first roster entry of a repeated player. The table
+## must name the same incarnation, so addressed sends match the roster.
+func _test_the_table_follows_the_kept_roster() -> void:
+	var client := _authenticated(_config("message_pack", [COMPACT]))
+	_inject_protocol_info(client, 3, [COMPACT])
+	var errors := _errors(client)
+	var fake: FakeTransport = client.transport
+	var players := [_player(PLAYER_A, 0), _player(PLAYER_B, 1), _player(PLAYER_B, 9)]
+	fake.inject_server_message({"type": "RoomJoined", "data": _room_data(players)})
+	_assert_equal(1, errors.size(), "the repeated player is reported")
+	_assert_equal(1, client._compact.table.live_index_of(PLAYER_B), "the kept index is live")
+	_assert_equal(-1, client._compact.table.status_of(9), "the dropped entry is not indexed")
+	_assert_equal(2, client._compact.table.size(), "the table holds the kept roster")
 	client.free()
 	_done()
 

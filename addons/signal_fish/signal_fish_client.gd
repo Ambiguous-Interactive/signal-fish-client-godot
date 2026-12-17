@@ -883,8 +883,10 @@ func _send_authenticate() -> Error:
 		_string_list_or_null(requested_capabilities),
 		_optional_string(_config.credential)
 	)
+	var sent_on := transport
 	var error := _send_envelope(envelope, "authenticate")
-	_compact.requested = error == OK and COMPACT_GAME_DATA_CAPABILITY in requested_capabilities
+	if transport == sent_on:  # A handler may have redialed during the send.
+		_compact.requested = error == OK and COMPACT_GAME_DATA_CAPABILITY in requested_capabilities
 	return error
 
 
@@ -1384,7 +1386,7 @@ func _apply_room_info(info: SFTypesScript.RoomJoinedInfo) -> void:
 	_departed_player_epochs.clear()
 	for player: SFTypesScript.PlayerInfo in _players:
 		_remember_player_epoch(player.id, player.raw.get("epoch"))
-	_compact.apply_snapshot(info.current_players)
+	_compact.apply_snapshot(_players)
 	_spectators = info.current_spectators.duplicate()
 	_bound_roster(_spectators, "current_spectators")
 	# Rust client_core.rs replaces reconnect identity on every baseline.
@@ -1404,7 +1406,7 @@ func _apply_spectator_info(info: SFTypesScript.SpectatorJoinedInfo) -> void:
 	_departed_player_epochs.clear()
 	for player: SFTypesScript.PlayerInfo in _players:
 		_remember_player_epoch(player.id, player.raw.get("epoch"))
-	_compact.apply_snapshot(info.current_players)
+	_compact.apply_snapshot(_players)
 	_spectators = info.current_spectators.duplicate()
 	_bound_roster(_spectators, "current_spectators")
 	# The protocol has no spectator reconnect: drop any retained identity.

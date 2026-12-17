@@ -33,8 +33,9 @@ const SFTypeUtils = preload("res://addons/signal_fish/protocol/sf_type_utils.gd"
 ## exceed the roster. The rest are departed or superseded incarnations whose
 ## last frames can still arrive.
 const MAX_ENTRIES := 512
-## Pending gap ranges kept per incarnation ahead of its coverage cursor
-## (upstream `DELIVERY_REPORT_MAX_GAPS`).
+## Covered ranges (delivered frames and gaps) kept per incarnation ahead of
+## its coverage cursor (upstream `DELIVERY_REPORT_MAX_GAPS`). Adjacent
+## ranges merge, so this bounds the holes, not the frames.
 const MAX_PENDING_GAPS := 256
 const U32_MAX := 4294967295
 
@@ -170,7 +171,7 @@ func record_gaps(gaps: Array[SFSessionTypesScript.DeliveryGapInfo]) -> void:
 		for index: int in indexes.duplicate():
 			var entry: _Entry = _entries[index]
 			if entry.epoch == gap.epoch and gap.from_seq <= gap.to_seq:
-				entry.add_gap(gap.from_seq, gap.to_seq)
+				entry.cover(gap.from_seq, gap.to_seq)
 				_retire_if_covered(index, entry)
 
 
@@ -197,10 +198,18 @@ func resolve(index: int, seq: int, broadcast: bool) -> Dictionary:
 				% [seq, entry.final_seq, index]
 			),
 		}
+	if broadcast and seq < 0:
+		# A u64 seq at or above 2^63 has no int form here: hostile, as for
+		# JSON integers (issue #73). The server counts up from 1.
+		return {
+			"ok": false,
+			"error":
+			"lifecycle violation: compact frame seq of sender_index %d is 2^63 or more" % index,
+		}
 	if entry.epoch >= 0 and _player_indexes(entry.player_id).size() > 1:
 		_retire_older(index, entry)
 	if broadcast:
-		entry.advance(seq)
+		entry.cover(seq, seq)
 		_retire_if_covered(index, entry)
 	return {"ok": true, "player_id": entry.player_id, "epoch": entry.epoch}
 
@@ -341,7 +350,9 @@ func _lowest_with(status: int) -> int:
 
 
 ## One indexed incarnation. [code]cursor[/code] is the highest sequence that
-## delivered frames and gap ranges cover without a hole.
+## delivered frames and gap ranges cover without a hole. Coverage past a
+## hole waits in 64-bit ranges until the hole fills: a frame never covers
+## the sequences before it.
 class _Entry:
 	extends RefCounted
 
@@ -350,29 +361,33 @@ class _Entry:
 	var status := 0
 	var cursor := 0
 	var final_seq := 0
-	var _gaps: Array[Vector2i] = []
+	var _from := PackedInt64Array()
+	var _to := PackedInt64Array()
 
-	func advance(seq: int) -> void:
-		if seq > cursor:
-			cursor = seq
-		_absorb()
-
-	func add_gap(from_seq: int, to_seq: int) -> void:
+	## Covers the nonnegative range [param from_seq] to [param to_seq].
+	func cover(from_seq: int, to_seq: int) -> void:
 		if to_seq <= cursor:
 			return
 		if from_seq <= cursor + 1:
 			cursor = to_seq
 			_absorb()
-		elif _gaps.size() < MAX_PENDING_GAPS:
-			_gaps.append(Vector2i(from_seq, to_seq))
+			return
+		for position: int in _from.size():
+			if from_seq <= _to[position] + 1 and to_seq + 1 >= _from[position]:
+				_from[position] = mini(_from[position], from_seq)
+				_to[position] = maxi(_to[position], to_seq)
+				return
+		if _from.size() < MAX_PENDING_GAPS:
+			_from.append(from_seq)
+			_to.append(to_seq)
 
 	func _absorb() -> void:
 		var absorbed := true
-		while absorbed and not _gaps.is_empty():
+		while absorbed and not _from.is_empty():
 			absorbed = false
-			for position: int in range(_gaps.size() - 1, -1, -1):
-				var gap := _gaps[position]
-				if gap.x <= cursor + 1:
-					cursor = maxi(cursor, gap.y)
-					_gaps.remove_at(position)
+			for position: int in range(_from.size() - 1, -1, -1):
+				if _from[position] <= cursor + 1:
+					cursor = maxi(cursor, _to[position])
+					_from.remove_at(position)
+					_to.remove_at(position)
 					absorbed = true

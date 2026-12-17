@@ -37,6 +37,10 @@ func run_all() -> void:
 		_test_departed_index_stays_until_frames_cover_final_seq,
 		_test_final_seq_zero_and_missing_watermarks_retire_at_once,
 		_test_gaps_cover_the_departed_tail,
+		_test_a_frame_never_covers_the_hole_before_it,
+		_test_frames_past_a_hole_merge_into_one_range,
+		_test_coverage_keeps_64_bit_ranges,
+		_test_a_seq_of_two_to_the_63_or_more_is_refused,
 		_test_frame_past_final_seq_is_refused,
 		_test_superseded_entries_leave_with_their_player,
 		_test_addressed_frames_do_not_advance_coverage,
@@ -204,7 +208,7 @@ func _test_final_seq_zero_and_missing_watermarks_retire_at_once() -> void:
 
 func _test_gaps_cover_the_departed_tail() -> void:
 	var table := Table.new()
-	table.replace(_players([_player(PLAYER_A, 1, 0, 3), _player(PLAYER_B, 1, 0, 4)]))
+	table.replace(_players([_player(PLAYER_A, 1, 3, 3), _player(PLAYER_B, 1, 0, 4)]))
 	table.leave(_left(PLAYER_A, 1, 10))
 	_assert_sender(table, 3, PLAYER_A, "seq 4 delivered", 4)
 	table.record_gaps(_gaps([[PLAYER_A, 1, 7, 10], [PLAYER_A, 2, 5, 6], [PLAYER_B, 1, 5, 6]]))
@@ -212,6 +216,65 @@ func _test_gaps_cover_the_departed_tail() -> void:
 	table.record_gaps(_gaps([[PLAYER_A, 1, 5, 6]]))
 	_assert_equal(-1, table.status_of(3), "gaps close the tail and retire the index")
 	_assert_equal(Table.Status.LIVE, table.status_of(4), "other gaps leave B alone")
+	_done()
+
+
+## The server sends a gap report before the data that exposes the gap, so
+## a frame never stands for the sequences before it.
+func _test_a_frame_never_covers_the_hole_before_it() -> void:
+	var table := Table.new()
+	table.replace(_players([_player(PLAYER_A, 1, 0, 3)]))
+	table.leave(_left(PLAYER_A, 1, 10))
+	_assert_sender(table, 3, PLAYER_A, "seq 10 ahead of a hole", 10)
+	_assert_equal(Table.Status.DEPARTED, table.status_of(3), "seq 10 does not cover 1..9")
+	table.record_gaps(_gaps([[PLAYER_A, 1, 1, 9]]))
+	_assert_equal(-1, table.status_of(3), "the gap fills the hole and retires the index")
+	_done()
+
+
+## Frames past one hole merge into one range, so they never fill the bound
+## on pending ranges.
+func _test_frames_past_a_hole_merge_into_one_range() -> void:
+	var table := Table.new()
+	table.replace(_players([_player(PLAYER_A, 1, 0, 3)]))
+	table.leave(_left(PLAYER_A, 1, 400))
+	for seq: int in range(101, 401):
+		table.resolve(3, seq, true)
+	_assert_equal(Table.Status.DEPARTED, table.status_of(3), "the hole at 1..100 stays open")
+	table.record_gaps(_gaps([[PLAYER_A, 1, 1, 100]]))
+	_assert_equal(-1, table.status_of(3), "300 frames past the hole kept their coverage")
+	_done()
+
+
+func _test_coverage_keeps_64_bit_ranges() -> void:
+	var base := 1 << 32
+	var table := Table.new()
+	table.replace(_players([_player(PLAYER_A, 1, base, 3)]))
+	table.leave(_left(PLAYER_A, 1, base + 20))
+	table.record_gaps(_gaps([[PLAYER_A, 1, base + 11, base + 20]]))
+	_assert_equal(Table.Status.DEPARTED, table.status_of(3), "a hole above 2^32 stays open")
+	table.record_gaps(_gaps([[PLAYER_A, 1, base + 1, base + 10]]))
+	_assert_equal(-1, table.status_of(3), "the pending range above 2^32 kept its ends")
+	_done()
+
+
+## Seqs are u64 on the wire. One at 2^63 or more is negative as an int.
+func _test_a_seq_of_two_to_the_63_or_more_is_refused() -> void:
+	var table := Table.new()
+	table.replace(_players([_player(PLAYER_A, 1, 0, 3)]))
+	table.leave(_left(PLAYER_A, 1, 5))
+	var result := table.resolve(3, -1, true)
+	_assert_equal(
+		{
+			"ok": false,
+			"error": "lifecycle violation: compact frame seq of sender_index 3 is 2^63 or more",
+		},
+		result,
+		"u64 max seq"
+	)
+	_assert_equal(Table.Status.DEPARTED, table.status_of(3), "the refused seq covers nothing")
+	var addressed := table.resolve(3, -1, false)
+	_assert_equal(true, addressed["ok"], "an addressed receipt is not a broadcast seq")
 	_done()
 
 
