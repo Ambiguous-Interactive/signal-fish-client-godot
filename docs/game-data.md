@@ -74,6 +74,64 @@ Older servers retain the existing broadcast behavior.
 support. A capability request keeps binary sends pending with `ERR_BUSY`
 until `protocol_info` arrives.
 
+## Compact game data
+
+Compact frames carry game data in a short binary header. The server needs
+`protocol.enable_compact_game_data`, and the connection needs protocol v3.
+
+1. Add `SignalFishClient.COMPACT_GAME_DATA_CAPABILITY` to
+   `config.requested_capabilities` before you connect.
+2. Wait for `protocol_info`.
+3. Check `client.has_compact_game_data()`.
+
+```gdscript
+config.protocol_version = 3
+config.game_data_format = "message_pack"
+config.requested_capabilities = PackedStringArray(
+    [SignalFishClient.COMPACT_GAME_DATA_CAPABILITY]
+)
+```
+
+The application API does not change:
+
+- Compact frames arrive on `game_data_received` and
+  `game_data_binary_received`, with the same sender and payload values as
+  before. A frame with a JSON payload arrives on `game_data_received`, also
+  on a `json` connection.
+- `send_game_data_binary` and `send_game_data_binary_to` send compact
+  frames.
+- `send_game_data` still sends a text `GameData` message.
+
+`send_game_data_binary` takes an optional delivery class from
+`SFSessionTypes.DeliveryClass`:
+
+```gdscript
+client.send_game_data_binary(bytes)  # RELIABLE
+client.send_game_data_binary(bytes, SFSessionTypes.DeliveryClass.LATEST, key)
+client.send_game_data_binary(bytes, SFSessionTypes.DeliveryClass.VOLATILE)
+```
+
+- LATEST keeps only the newest payload for each u32 `key`. The server can
+  drop older payloads.
+- VOLATILE payloads can drop under load.
+- LATEST and VOLATILE need compact frames. Without them the send returns
+  `ERR_UNAVAILABLE`.
+- `DeliveryReport` names the dropped ranges.
+
+With `addressed_binary_game_data` too, a compact connection receives
+addressed data in every format, JSON included. A `json` connection still
+refuses binary sends, so it cannot send addressed data.
+
+The client checks the server strictly:
+
+- The server must echo the capability only on v3 and only when the client
+  requested it. Every `protocol_info`, a repeat too, is checked. A repeat
+  cannot switch compact frames on or off.
+- Each room snapshot, `PlayerJoined` and `PlayerReconnected` must give a
+  valid sender index. A frame from an unknown index is refused.
+- A refusal emits `protocol_error` and drops the message or frame. The
+  diagnostic never contains the payload.
+
 ## Raw-byte pass-through
 
 For opaque bytes your game already encodes, keep the default decode off

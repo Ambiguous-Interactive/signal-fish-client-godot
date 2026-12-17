@@ -1822,8 +1822,8 @@ and restore the queue config after testing.
   The matrix covers v2/v3 JSON and raw/decoded MessagePack, plus v3 opaque
   rkyv/protobuf. Opaque test bytes remain application-owned.
 
-Latest and volatile sends use a raw v3 text fixture. The public SDK send
-methods currently use reliable delivery. This drill adds no lossy-send API
+Latest and volatile sends use a raw v3 text fixture, because
+`send_game_data` uses reliable delivery. This drill adds no lossy-send API
 or binary delivery-metadata API. The v2 verdict applies to the pinned server
 build; v2 has no `spectator_relay` capability token.
 

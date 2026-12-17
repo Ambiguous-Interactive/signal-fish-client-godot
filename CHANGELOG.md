@@ -10,6 +10,13 @@ released version.
 
 ### Added
 
+- Opt in to compact game-data frames with
+  `SignalFishClient.COMPACT_GAME_DATA_CAPABILITY`. Game data then uses short
+  binary frames, and the game-data signals do not change (#600).
+
+- `send_game_data_binary` takes an optional `SFSessionTypes.DeliveryClass`
+  and a `key`. LATEST and VOLATILE sends need compact frames (#600).
+
 - Request Mesh + WebRTC for a finalized relay room and observe success or refusal.
 
 - Send binary game data to one seated peer on compatible servers.

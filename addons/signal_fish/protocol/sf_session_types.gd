@@ -19,6 +19,8 @@ enum DeliveryGapReason {
 	VOLATILE_DROPPED,
 	UNSUPPORTED_FORMAT,
 }
+## Game-data delivery class. The values are the compact frame `class` bits.
+enum DeliveryClass { UNKNOWN = -1, RELIABLE, LATEST, VOLATILE }
 
 const SFTypeUtils = preload("res://addons/signal_fish/protocol/sf_type_utils.gd")
 const SFDiagnosticsScript = preload("res://addons/signal_fish/protocol/sf_diagnostics.gd")

@@ -118,6 +118,10 @@ const ADDRESSED_BINARY_GAME_DATA_CAPABILITY := "addressed_binary_game_data"
 ## to enable [method promote_to_mesh] on compatible servers.
 const ROOM_OPERATION_IDS_CAPABILITY := "room_operation_ids"
 
+## Request this capability through [member SignalFishConfig.requested_capabilities]
+## to carry game data in compact frames on v3 servers that offer it.
+const COMPACT_GAME_DATA_CAPABILITY := "compact_game_data"
+
 const _PLAYER_ROOM_STATES: Array[SessionState] = [
 	SessionState.IN_ROOM_WAITING,
 	SessionState.IN_ROOM_LOBBY,
@@ -405,8 +409,15 @@ func send_game_data(data: Variant) -> Error:
 
 
 ## Broadcasts opaque game data using the negotiated binary format.
-func send_game_data_binary(bytes: PackedByteArray) -> Error:
-	return _send_binary_game_data(bytes, "send_game_data_binary")
+## [param delivery_class] is an [enum SFSessionTypes.DeliveryClass] value.
+## LATEST (with its u32 [param key]) and VOLATILE need
+## [method has_compact_game_data], else [code]ERR_UNAVAILABLE[/code].
+func send_game_data_binary(
+	bytes: PackedByteArray,
+	delivery_class: int = SFSessionTypesScript.DeliveryClass.RELIABLE,
+	key := 0
+) -> Error:
+	return _send_binary_game_data(bytes, "send_game_data_binary", "", delivery_class, key)
 
 
 ## Sends opaque bytes to a current seated peer with the same binary format
@@ -417,52 +428,63 @@ func send_game_data_binary_to(recipient_uuid: String, bytes: PackedByteArray) ->
 	if not SFTypeUtils.is_canonical_uuid_text(recipient_uuid) or recipient_uuid == _player_id:
 		_emit_protocol_error("send_game_data_binary_to requires another player's UUID")
 		return ERR_INVALID_PARAMETER
-	var recipient := recipient_uuid.replace("-", "").hex_decode()
-	return _send_binary_game_data(bytes, "send_game_data_binary_to", recipient)
+	return _send_binary_game_data(bytes, "send_game_data_binary_to", recipient_uuid, 0, 0)
 
 
 func _send_binary_game_data(
-	bytes: PackedByteArray, action: String, recipient := PackedByteArray()
+	bytes: PackedByteArray, action: String, recipient: String, delivery_class: int, key: int
 ) -> Error:
 	var guard := _guard_player_send(action)
 	if guard != OK:
 		return guard
-	if bytes.is_empty():
-		_emit_protocol_error("%s requires non-empty bytes" % action)
+	var class_known := delivery_class in [0, 1, 2]
+	if bytes.is_empty() or not class_known or key < 0 or key > SFSessionTypesScript.U32_MAX:
+		_emit_protocol_error("%s requires non-empty bytes, a class and a u32 key" % action)
 		return ERR_INVALID_PARAMETER
-	if _addressed_binary_requested and not _protocol_info_seen:
+	if (_addressed_binary_requested or _compact.requested) and not _protocol_info_seen:
 		return ERR_BUSY
+	if delivery_class != SFSessionTypesScript.DeliveryClass.RELIABLE and not _compact.negotiated:
+		_emit_protocol_error("%s: latest and volatile need compact_game_data" % action)
+		return ERR_UNAVAILABLE
 	if not recipient.is_empty():
 		if not has_addressed_binary_game_data():
 			return ERR_UNAVAILABLE
 		if not _session_state in _PLAYER_ROOM_STATES:
 			_emit_protocol_error("%s requires a seated room member" % action)
 			return ERR_UNAUTHORIZED
-	return _send_binary_frame(bytes, action, recipient)
+	return _send_binary_frame(bytes, action, recipient, delivery_class, key)
 
 
 func _send_binary_frame(
-	bytes: PackedByteArray, action: String, recipient: PackedByteArray
+	bytes: PackedByteArray, action: String, recipient: String, delivery_class: int, key: int
 ) -> Error:
+	var format := _negotiated_game_data_format()
 	var format_error := SFBinaryGameDataScript.send_format_error(
-		action, _negotiated_game_data_format(), _negotiated_protocol_version
+		action, format, _negotiated_protocol_version
 	)
 	if not format_error.is_empty():
 		_emit_protocol_error(format_error)
 		return ERR_UNAVAILABLE
 	if _over_outbound_buffer_cap(action):
 		return ERR_BUSY
-	var use_carrier := _addressed_binary_negotiated
-	var frame_size := SFBinaryGameDataScript.frame_size(bytes, recipient, use_carrier)
-	if frame_size > _config.max_outbound_frame_bytes:
+	var frame := PackedByteArray()
+	if _compact.negotiated:
+		var compact := _compact.encode(bytes, format, delivery_class, key, recipient)
+		if not compact["ok"]:
+			_emit_protocol_error("%s: %s" % [action, compact["error"]])
+			return ERR_UNAVAILABLE
+		frame = compact["bytes"]
+	else:
+		var recipient_bytes := recipient.replace("-", "").hex_decode()
+		frame = SFBinaryGameDataScript.encode(bytes, recipient_bytes, _addressed_binary_negotiated)
+	if frame.size() > _config.max_outbound_frame_bytes:
 		_emit_protocol_error(
 			(
 				"%s: %d bytes exceeds outbound cap %d"
-				% [action, frame_size, _config.max_outbound_frame_bytes]
+				% [action, frame.size(), _config.max_outbound_frame_bytes]
 			)
 		)
 		return ERR_INVALID_DATA
-	var frame := SFBinaryGameDataScript.encode(bytes, recipient, use_carrier)
 	return _report_send_error(transport.send_binary(frame), action)
 
 
@@ -756,6 +778,7 @@ func _open_transport(target: String) -> Error:
 	_negotiated_protocol_version = 0
 	_addressed_binary_requested = false
 	_addressed_binary_negotiated = false
+	_compact.reset()
 	_room_operation_ids_requested = false
 	_room_operation_ids_negotiated = false
 	# Reconnect dials keep their budget until a room baseline arrives.
@@ -860,7 +883,11 @@ func _send_authenticate() -> Error:
 		_string_list_or_null(requested_capabilities),
 		_optional_string(_config.credential)
 	)
-	return _send_envelope(envelope, "authenticate")
+	var sent_on := transport
+	var error := _send_envelope(envelope, "authenticate")
+	if transport == sent_on:  # A handler may have redialed during the send.
+		_compact.requested = error == OK and COMPACT_GAME_DATA_CAPABILITY in requested_capabilities
+	return error
 
 
 func _string_list_or_null(values: PackedStringArray) -> Variant:
@@ -897,9 +924,16 @@ func _handle_binary_frame(payload: PackedByteArray) -> void:
 	if _connection_state != ConnectionState.CONNECTED:
 		# As on the text path, late data during close must stay silent.
 		return
+	if _compact.requested and not _protocol_info_seen:
+		_emit_protocol_error("binary frame before ProtocolInfo settled compact_game_data; dropped")
+		return
 	var allow_addressed := _addressed_binary_negotiated and _session_state in _PLAYER_ROOM_STATES
-	var frame := SFBinaryGameDataScript.decode(
-		payload, _negotiated_game_data_format(), allow_addressed, _config.decode_msgpack_payloads
+	var format := _negotiated_game_data_format()
+	var decode_msgpack := _config.decode_msgpack_payloads
+	var frame := (
+		_compact.decode(payload, format, allow_addressed, decode_msgpack)
+		if _compact.negotiated
+		else SFBinaryGameDataScript.decode(payload, format, allow_addressed, decode_msgpack)
 	)
 	if not frame["ok"]:
 		var frame_error: String = frame["error"]
@@ -935,7 +969,8 @@ func _downgrade_game_data_format(reason: String) -> void:
 	if _effective_game_data_format == SFTypesScript.GameDataEncoding.JSON:
 		return
 	_effective_game_data_format = SFTypesScript.GameDataEncoding.JSON
-	_addressed_binary_negotiated = false
+	# A compact connection addresses data in every format.
+	_addressed_binary_negotiated = _addressed_binary_negotiated and _compact.negotiated
 	# WARN keeps this send-blocking fallback visible at the default log level (#146).
 	SFLogScript.warn("%s; falling back to json" % reason, _secrets)
 
@@ -989,6 +1024,10 @@ func _handle_event(event: SFTypesScript.DecodedEvent) -> void:
 		# a late baseline would resurrect the room state (and re-capture the
 		# reconnection identity) that the user's close just cleared.
 		return
+	var compact_error := _compact.lifecycle_error(event, _protocol_info_seen)
+	if not compact_error.is_empty():
+		_emit_protocol_error(compact_error)
+		return
 	match event.signal_name:
 		&"protocol_error":
 			var message: String = event.args[0]
@@ -1021,6 +1060,7 @@ func _handle_event(event: SFTypesScript.DecodedEvent) -> void:
 				_protocol_info_seen = true
 				var info: SFTypesScript.ProtocolInfo = event.args[0]
 				_negotiated_protocol_version = info.protocol_version
+				_compact.apply_protocol_info(info)
 				_reconcile_game_data_format(info.game_data_formats)
 				# The opaque wire shapes are v3-only (server issue #627): a
 				# v2 negotiation has no sender attribution, so an opaque
@@ -1033,7 +1073,10 @@ func _handle_event(event: SFTypesScript.DecodedEvent) -> void:
 				_addressed_binary_negotiated = (
 					_addressed_binary_requested
 					and info.protocol_version >= 3
-					and SFBinaryGameDataScript.supports_encoding(_negotiated_game_data_format())
+					and (
+						SFBinaryGameDataScript.supports_encoding(_negotiated_game_data_format())
+						or _compact.negotiated
+					)
 					and ADDRESSED_BINARY_GAME_DATA_CAPABILITY in info.capabilities
 				)
 				_room_operation_ids_negotiated = (
@@ -1077,6 +1120,7 @@ func _handle_event(event: SFTypesScript.DecodedEvent) -> void:
 			room_left.emit()
 		&"player_joined":
 			var player: SFTypesScript.PlayerInfo = event.args[0]
+			_compact.apply_player_joined(player)
 			_player_reconnects.erase(player.id)
 			_upsert_player(player)
 			_remember_player_epoch(player.id, player.raw.get("epoch"))
@@ -1084,6 +1128,7 @@ func _handle_event(event: SFTypesScript.DecodedEvent) -> void:
 		&"player_left":
 			var player_id: String = event.args[0]
 			var data: Dictionary = event.raw.get("data", {})
+			_compact.apply_player_left(data)
 			var epoch: Variant = data.get("epoch")
 			if SFTypeUtils.is_integral_number(epoch) and epoch < _get_player_epoch(player_id):
 				return
@@ -1097,6 +1142,7 @@ func _handle_event(event: SFTypesScript.DecodedEvent) -> void:
 			var player_id: String = event.args[0]
 			if not _apply_player_reconnect(player_id, data):
 				return
+			_compact.apply_player_reconnected(data)
 			_remember_player_epoch(player_id, data.get("epoch"))
 			player_reconnected.emit(event.args[0])
 		&"game_data_received":
@@ -1158,7 +1204,9 @@ func _handle_event(event: SFTypesScript.DecodedEvent) -> void:
 		&"going_away":
 			going_away.emit(event.args[0], event.args[1])
 		&"delivery_report":
-			delivery_report.emit(event.args[0])
+			var report: SFSessionTypesScript.DeliveryReportInfo = event.args[0]
+			_compact.apply_delivery_report(report)
+			delivery_report.emit(report)
 		&"room_operation_result":
 			var result: SFSessionTypesScript.RoomOperationResultInfo = event.args[0]
 			_handle_room_operation_result(result)
@@ -1338,6 +1386,7 @@ func _apply_room_info(info: SFTypesScript.RoomJoinedInfo) -> void:
 	_departed_player_epochs.clear()
 	for player: SFTypesScript.PlayerInfo in _players:
 		_remember_player_epoch(player.id, player.raw.get("epoch"))
+	_compact.apply_snapshot(_players)
 	_spectators = info.current_spectators.duplicate()
 	_bound_roster(_spectators, "current_spectators")
 	# Rust client_core.rs replaces reconnect identity on every baseline.
@@ -1357,6 +1406,7 @@ func _apply_spectator_info(info: SFTypesScript.SpectatorJoinedInfo) -> void:
 	_departed_player_epochs.clear()
 	for player: SFTypesScript.PlayerInfo in _players:
 		_remember_player_epoch(player.id, player.raw.get("epoch"))
+	_compact.apply_snapshot(_players)
 	_spectators = info.current_spectators.duplicate()
 	_bound_roster(_spectators, "current_spectators")
 	# The protocol has no spectator reconnect: drop any retained identity.
@@ -1374,6 +1424,7 @@ func _clear_room_state() -> void:
 	_player_reconnects.clear()
 	_departed_player_epochs.clear()
 	_spectators = []
+	_compact.table.clear()
 	_reset_room_plan()
 
 
