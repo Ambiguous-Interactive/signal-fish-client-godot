@@ -79,6 +79,37 @@ the `.gdextension` file, runs the Rust tests, Clippy and rustfmt, and runs
 `signal_fish_native` artifact holds the `.gdextension` file and every
 library.
 
+### Server interop: compact frames and codecs
+
+```bash
+python3 -E scripts/check-server-interop.py
+python3 -E scripts/check-server-interop.py --native native/target/release/libsignal_fish_native.so
+```
+
+The script downloads the signal-fish-server
+[`v0.16.3`](https://github.com/Ambiguous-Interactive/signal-fish-server/releases/tag/v0.16.3)
+release for this machine (Linux x86_64 or arm64) and checks its pinned
+sha256. It starts the server on a free local port with
+`protocol.enable_compact_game_data` and `protocol.enable_game_data_codecs`
+on. Then it runs `tests/smoke/run_compact_codec_interop.gd` in a fresh
+project copy:
+
+- **Compact:** two compact clients and one v3 client send every delivery
+  class, JSON and addressed data both ways. A reconnect gives a player a new
+  sender index, and its first frame retires the old index.
+- **Codecs:** the same 190 messages go with no codec, with codecs, and with
+  `PER_TICK` and `WINDOW` batching. Each message arrives intact and in
+  order, and the codec phases send fewer bytes.
+- **Fallback:** a member without codecs makes the sender use plain frames
+  until the member leaves.
+- **Late joiner:** the first frame after a join decodes at the new member.
+  With `zstd_stream`, it is a reset frame whose basis covers that member.
+
+With `--native`, the drill needs the extension and uses `zstd_stream`.
+`--server-binary PATH` runs another server build. The `Native Extension`
+workflow runs the drill without and with the extension on Godot 4.3, 4.4.1
+and 4.7.2.
+
 ## Type strictness
 
 Every GDScript warning class the engine matrix registers is pinned to error

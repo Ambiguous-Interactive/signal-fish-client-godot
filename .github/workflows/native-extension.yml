@@ -5,6 +5,8 @@ name: Native Extension
 # tests, and runs every Godot suite with the library on linux. The base
 # addon jobs in ci.yml stay as they are. Packaging the libraries into the
 # release is a follow-up; the bundle job uploads them as one artifact.
+# Issues #600 and #601: the server-interop job runs the compact frame and
+# codec drill against a pinned server release, without and with the library.
 
 on:
     pull_request:
@@ -13,6 +15,7 @@ on:
             - "addons/**"
             - "tests/**"
             - "scripts/run-runtime-godot.py"
+            - "scripts/check-server-interop.py"
             - "project.godot"
             - ".github/workflows/native-extension.yml"
     push:
@@ -23,6 +26,7 @@ on:
             - "addons/**"
             - "tests/**"
             - "scripts/run-runtime-godot.py"
+            - "scripts/check-server-interop.py"
             - "project.godot"
             - ".github/workflows/native-extension.yml"
     workflow_dispatch:
@@ -246,6 +250,54 @@ jobs:
               run: |
                   python3 -E scripts/run-runtime-godot.py native-ext \
                       "${RUNNER_TEMP}/native/libsignal_fish_native.linux.x86_64.so"
+
+    server-interop:
+        name: Server 0.16.3 interop (Godot ${{ matrix.godot }})
+        needs: build
+        runs-on: ubuntu-24.04
+        timeout-minutes: 15
+        strategy:
+            fail-fast: false
+            matrix:
+                godot: ["4.3-stable", "4.4.1-stable", "4.7.2-stable"]
+        env:
+            GODOT_VERSION: ${{ matrix.godot }}
+        steps:
+            - name: Check out repository
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Install Godot runtime dependencies
+              run: sudo python3 .devcontainer/install-godot.py runtime-deps
+
+            - name: Cache Godot binary
+              id: godot-cache
+              uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: /usr/local/bin/godot
+                  key: godot-${{ runner.os }}-${{ runner.arch }}-${{ env.GODOT_VERSION }}
+
+            - name: Install Godot
+              if: steps.godot-cache.outputs.cache-hit != 'true'
+              run: sudo python3 .devcontainer/install-godot.py editor "${GODOT_VERSION}"
+
+            - name: Download the linux library
+              uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+              with:
+                  name: native-linux-x86_64
+                  path: ${{ runner.temp }}/native
+
+            # The script downloads the pinned 0.16.3 release, checks its
+            # sha256, and starts it with protocol.enable_compact_game_data
+            # and protocol.enable_game_data_codecs on.
+            - name: Run the drill without the extension
+              run: python3 -E scripts/check-server-interop.py
+
+            - name: Run the drill with the extension
+              run: |
+                  python3 -E scripts/check-server-interop.py \
+                      --native "${RUNNER_TEMP}/native/libsignal_fish_native.linux.x86_64.so"
 
     bundle:
         name: Bundle the extension
