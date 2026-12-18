@@ -76,8 +76,9 @@ Linux only.
 The `Native Extension` workflow builds the library for each platform in
 the `.gdextension` file, runs the Rust tests, Clippy and rustfmt, and runs
 `native-ext` on Linux x86_64 with Godot 4.3, 4.4.1 and 4.7.2. Its
-`signal_fish_native` artifact holds the `.gdextension` file and every
-library.
+`signal_fish_native` artifact holds `addons/signal_fish_native/`, as in the
+release archive. `python3 scripts/package-native.py self-test` tests the
+packaging.
 
 ### Server interop: compact frames and codecs
 

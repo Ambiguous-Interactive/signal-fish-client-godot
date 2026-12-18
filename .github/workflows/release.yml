@@ -18,8 +18,17 @@ concurrency:
     cancel-in-progress: false
 
 jobs:
+    # Issue #610: the zstd_stream GDExtension libraries for every platform,
+    # built from the release commit without the Cargo cache.
+    native:
+        name: Native libraries
+        uses: ./.github/workflows/native-build.yml
+        with:
+            cache: false
+
     release:
         name: Tag, package, publish
+        needs: native
         runs-on: ubuntu-24.04
         timeout-minutes: 10
         permissions:
@@ -41,6 +50,19 @@ jobs:
               env:
                   RELEASE_TAG: ${{ inputs.version || github.ref_name }}
               run: python3 scripts/prepare-release.py --version "$RELEASE_TAG" --github-env "$GITHUB_ENV"
+
+            # Outside the checkout, so nothing can reach the addon ZIP.
+            - name: Download the native bundle
+              uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+              with:
+                  name: signal_fish_native
+                  path: ${{ runner.temp }}/native-bundle
+
+            # Fails when a library that the .gdextension names is missing.
+            - name: Package the native extension
+              run: |
+                  python3 scripts/package-native.py archive \
+                      --bundle "${RUNNER_TEMP}/native-bundle" --version "${VERSION}"
 
             - name: Guard against an existing tag
               if: github.event_name == 'workflow_dispatch'

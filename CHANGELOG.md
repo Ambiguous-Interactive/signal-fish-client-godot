@@ -10,6 +10,11 @@ released version.
 
 ### Added
 
+- Each GitHub release has `signal-fish-godot-native-vX.Y.Z.zip` and its
+  sha256: the optional `zstd_stream` extension, built for every platform
+  that it supports. Extract it in your project folder. The Asset Library
+  download stays GDScript only (#610).
+
 - Compact game-data frames. With `protocol_version` 3 or higher, the client
   requests them by default. When the server accepts them, game data uses
   short binary frames, and the game-data signals do not change. A server
