@@ -16,6 +16,7 @@ import hashlib
 import importlib.util
 import os
 import platform
+import secrets
 import shutil
 import socket
 import subprocess
@@ -57,9 +58,6 @@ MACHINES = {"x86_64": "x86_64", "AMD64": "x86_64", "aarch64": "aarch64", "arm64"
 SERVER_ENV = {
     "SIGNAL_FISH__PROTOCOL__ENABLE_COMPACT_GAME_DATA": "true",
     "SIGNAL_FISH__PROTOCOL__ENABLE_GAME_DATA_CODECS": "true",
-    # The release ships the secure defaults; the drill uses an open local app ID.
-    "SIGNAL_FISH__SECURITY__ENFORCE_APP_ID_ALLOWLIST": "false",
-    "SIGNAL_FISH__SECURITY__REQUIRE_METRICS_AUTH": "false",
     "RUST_LOG": "warn",
 }
 DRILL = "tests/smoke/run_compact_codec_interop.gd"
@@ -134,8 +132,21 @@ def free_port() -> int:
 
 
 @contextlib.contextmanager
-def running_server(binary: Path, port: int, log: Path) -> Iterator[subprocess.Popen[bytes]]:
-    env = {**os.environ, **SERVER_ENV, "SIGNAL_FISH__PORT": str(port)}
+def running_server(
+    binary: Path, port: int, log: Path, app_id: str
+) -> Iterator[subprocess.Popen[bytes]]:
+    # The server listens on every interface and has no bind setting, so it keeps
+    # the release's secure defaults (app-ID allowlist and metrics auth on). Only
+    # this run's random app ID can join.
+    allowed = f'[{{"app_id":"{app_id}","app_name":"godot-interop"}}]'
+    env = {
+        **os.environ,
+        **SERVER_ENV,
+        "SIGNAL_FISH__PORT": str(port),
+        "SIGNAL_FISH__SECURITY__ALLOWED_APPS": allowed,
+        # Metrics auth needs a token; the drill never reads metrics.
+        "SIGNAL_FISH__SECURITY__METRICS_AUTH_TOKEN": secrets.token_hex(32),
+    }
     # An empty working directory: the server reads config.json from it.
     with (
         tempfile.TemporaryDirectory(prefix="signal-fish-server.") as workdir,
@@ -169,7 +180,7 @@ def wait_healthy(process: subprocess.Popen[bytes], port: int) -> None:
     raise RuntimeError(f"the server did not answer {url}")
 
 
-def run_drill(godot: str, port: int, library: Path | None) -> tuple[int, str]:
+def run_drill(godot: str, port: int, library: Path | None, app_id: str) -> tuple[int, str]:
     env = dict(os.environ)
     env.pop("SF_EXPECT_NATIVE", None)
     if library is not None:
@@ -187,7 +198,7 @@ def run_drill(godot: str, port: int, library: Path | None) -> tuple[int, str]:
         if library is not None:
             runtime.install_native(project, library)
         command = [godot, "--headless", "--path", str(project), "--script", DRILL]
-        command += ["--", f"ws://127.0.0.1:{port}"]
+        command += ["--", f"ws://127.0.0.1:{port}", app_id]
         try:
             result = subprocess.run(  # noqa: S603
                 command,
@@ -217,7 +228,8 @@ def main() -> int:
         print(f"server-interop: no library at {library}", file=sys.stderr)
         return 2
     try:
-        binary = args.server_binary.resolve() if args.server_binary else fetch_server(args.cache)
+        # Absolute: the server starts in its own temporary working directory.
+        binary = (args.server_binary or fetch_server(args.cache)).resolve()
     except (OSError, RuntimeError, KeyError, tarfile.TarError, urllib.error.URLError) as exc:
         print(f"server-interop: server setup failed: {exc}", file=sys.stderr)
         return 1
@@ -228,11 +240,12 @@ def main() -> int:
         return 1
     print(f"server-interop: native extension {library or 'off'}", flush=True)
     port = free_port()
+    app_id = f"godot-interop-{secrets.token_hex(8)}"
     with tempfile.TemporaryDirectory(prefix="signal-fish-server-log.") as log_dir:
         log = Path(log_dir) / "server.log"
         try:
-            with running_server(binary, port, log):
-                status, output = run_drill(args.godot, port, library)
+            with running_server(binary, port, log, app_id):
+                status, output = run_drill(args.godot, port, library, app_id)
         except (OSError, RuntimeError) as exc:
             status, output = 1, f"server-interop: {exc}\n"
         print(output, end="")

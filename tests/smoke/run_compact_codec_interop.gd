@@ -29,6 +29,7 @@ const TICKS := 60
 const LATEST_REFUSAL := "send_game_data_binary: latest and volatile need compact_game_data"
 
 var _base_url := "ws://127.0.0.1:3536"
+var _app_id := "godot-interop"
 var _seats: Array[Seat] = []
 var _failures: Array[String] = []
 var _started := 0
@@ -73,6 +74,9 @@ func _initialize() -> void:
 	var args := OS.get_cmdline_user_args()
 	if not args.is_empty():
 		_base_url = args[0].trim_suffix("/")
+	# check-server-interop.py registers a random app ID for each run.
+	if args.size() > 1:
+		_app_id = args[1]
 	_run()
 
 
@@ -425,7 +429,7 @@ func _seat(name: String, compact: bool, codecs: bool, batching: int) -> Seat:
 	var seat := Seat.new()
 	seat.name = name
 	var config := ConfigScript.new()
-	config.app_id = "godot-interop"
+	config.app_id = _app_id
 	config.endpoint_url = "%s/v3/ws" % _base_url
 	config.protocol_version = 3
 	config.game_data_format = "message_pack"
