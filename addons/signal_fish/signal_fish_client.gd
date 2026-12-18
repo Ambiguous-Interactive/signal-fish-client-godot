@@ -118,8 +118,8 @@ const ADDRESSED_BINARY_GAME_DATA_CAPABILITY := "addressed_binary_game_data"
 ## to enable [method promote_to_mesh] on compatible servers.
 const ROOM_OPERATION_IDS_CAPABILITY := "room_operation_ids"
 
-## Request this capability through [member SignalFishConfig.requested_capabilities]
-## to carry game data in compact frames on v3 servers that offer it.
+## Compact game-data frames on v3 servers that offer them. The client requests
+## this capability by default; see [member SignalFishConfig.compact_game_data].
 const COMPACT_GAME_DATA_CAPABILITY := "compact_game_data"
 
 const _PLAYER_ROOM_STATES: Array[SessionState] = [

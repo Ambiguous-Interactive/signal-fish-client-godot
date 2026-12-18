@@ -26,6 +26,7 @@ enum GameDataBatching {
 
 const SFTypesScript = preload("res://addons/signal_fish/protocol/sf_types.gd")
 const SFSessionTypesScript = preload("res://addons/signal_fish/protocol/sf_session_types.gd")
+const COMPACT_GAME_DATA_CAPABILITY := "compact_game_data"
 const GAME_DATA_CODECS_CAPABILITY := "game_data_codecs"
 ## The protocol bound of [code]max_outbound_message_size[/code].
 const MAX_INBOUND_FRAME_BYTES := 67108864
@@ -151,10 +152,18 @@ const MAX_INBOUND_FRAME_BYTES := 67108864
 ## the server echoes it in [code]ProtocolInfo.capabilities[/code].
 @export var requested_capabilities: PackedStringArray = PackedStringArray()
 
+## Request compact game-data frames (signal-fish-server #2049). With
+## [member protocol_version] 3 or higher, the client requests
+## [code]compact_game_data[/code] and uses compact frames only after the
+## server echoes it. A server that does not echo it keeps v3 frames. Set false
+## to send no compact request, and so no codec request. Do not list that
+## token yourself.
+@export var compact_game_data: bool = true
+
 ## Compress binary game data automatically (signal-fish-server #2057). With
-## [code]compact_game_data[/code] in [member requested_capabilities], the
-## client also requests [code]game_data_codecs[/code]. Set false to send no
-## codec request. Do not list that token yourself.
+## the [member compact_game_data] request, the client also requests
+## [code]game_data_codecs[/code]. Set false to send no codec request. Do not
+## list that token yourself.
 @export var game_data_codecs: bool = true
 
 ## Batching of binary game data on a connection with game-data codecs.
@@ -246,6 +255,8 @@ func _v3_capabilities_error() -> String:
 	for token: String in requested_capabilities:
 		if token.is_empty():
 			return "requested_capabilities must not contain empty strings"
+	if COMPACT_GAME_DATA_CAPABILITY in requested_capabilities:
+		return "requested_capabilities must not list compact_game_data; set compact_game_data"
 	if GAME_DATA_CODECS_CAPABILITY in requested_capabilities:
 		return "requested_capabilities must not list game_data_codecs; set game_data_codecs"
 	return _batching_error()

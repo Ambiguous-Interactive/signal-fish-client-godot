@@ -71,11 +71,14 @@ func configure(config: SignalFishConfigScript) -> void:
 
 
 ## The capability tokens of one [code]Authenticate[/code]: the configured
-## tokens, plus [code]game_data_codecs[/code] next to a compact request.
+## tokens, plus the compact request on v3 (#607) and
+## [code]game_data_codecs[/code] with it.
 static func requested_tokens(config: SignalFishConfigScript) -> PackedStringArray:
 	var tokens := config.requested_capabilities.duplicate()
-	if CAPABILITY in tokens and config.game_data_codecs:
-		tokens.append(SFGameDataCodecsScript.CAPABILITY)
+	if config.compact_game_data and config.protocol_version >= 3:
+		tokens.append(CAPABILITY)
+		if config.game_data_codecs:
+			tokens.append(SFGameDataCodecsScript.CAPABILITY)
 	return tokens
 
 
