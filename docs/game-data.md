@@ -278,10 +278,11 @@ client.flush_game_data()  # send what waits
 ```
 
 Use `PER_TICK` if your game can let a message wait until the end of its
-frame. The server's measurement on real browser play (about 1.6 to 1.9
-messages per tick, with `zstd_stream`) found that per-tick batches cut 41%
-to 53% of the bytes per room, and gave up to twice the sustained games per
-server on a t4g.micro. No measured cell had fewer games
+frame. A server benchmark replayed captured browser play (about 1.6 to 1.9
+messages per tick, with `zstd_stream`). With per-tick batches, the server
+sent 41% to 53% fewer bytes per room and received 43% to 46% fewer, and a
+t4g.micro sustained up to twice the games. No measured cell had fewer
+games
 ([server #2050 result](https://github.com/Ambiguous-Interactive/signal-fish-server/issues/2050#issuecomment-7834761973)).
 
 - A batch holds sends of one class, key and recipient. A send with
