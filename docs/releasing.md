@@ -81,14 +81,21 @@ Publishing the draft in the GitHub UI skips packaging and store submission.
 3. The workflow:
    - validates the tag format,
    - cuts release notes from the matching `CHANGELOG.md` section,
-   - packages the addon zip and publishes the matching draft, or creates a release,
+   - builds the optional `zstd_stream` GDExtension libraries for every
+     platform from the release commit, without the Cargo cache,
+   - packages the addon zip and the native extension zip with its sha256,
+     and publishes the matching draft, or creates a release,
    - submits a store edit with the new version and tag.
 
-Both downloads contain only `addons/`. Demo scenes and the full docs remain in
-the source repository.
+Both addon downloads contain only `addons/`. Demo scenes and the full docs
+remain in the source repository. The native extension zip
+(`signal-fish-godot-native-vX.Y.Z.zip`) is only on the GitHub Release: it
+contains `addons/signal_fish_native/` with the libraries, the license and
+the third-party notices. The release fails when a library that
+`native/signal_fish_native.gdextension` names is missing from it.
 
 The release workflow rejects invalid versions, an existing tag on manual cuts,
-and an already published release. A draft stays unpublished if its ZIP upload
+and an already published release. A draft stays unpublished if an upload
 fails. Publishing uses the reviewed changelog section as the final notes.
 
 No secrets configured? The store step skips with a log line and the GitHub

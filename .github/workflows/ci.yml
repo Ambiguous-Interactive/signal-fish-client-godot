@@ -106,6 +106,8 @@ jobs:
               run: python3 scripts/prepare-release.py --self-test
             - name: Test release workflow
               run: python3 scripts/release_workflow.py self-test
+            - name: Test native extension packaging
+              run: python3 scripts/package-native.py self-test
 
     python-types:
         name: Python types

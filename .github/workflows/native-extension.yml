@@ -1,10 +1,10 @@
 name: Native Extension
 
-# Issue #601: the optional zstd_stream GDExtension in native/. This builds
-# the library for each platform that the .gdextension names, runs the Rust
-# tests, and runs every Godot suite with the library on linux. The base
-# addon jobs in ci.yml stay as they are. Packaging the libraries into the
-# release is a follow-up; the bundle job uploads them as one artifact.
+# Issue #601: the optional zstd_stream GDExtension in native/. This runs the
+# Rust tests, builds and bundles the library for each platform that the
+# .gdextension names (native-build.yml, also used by the release), and runs
+# every Godot suite with the library on linux. The base addon jobs in ci.yml
+# stay as they are.
 # Issues #600 and #601: the server-interop job runs the compact frame and
 # codec drill against a pinned server release, without and with the library.
 
@@ -16,8 +16,10 @@ on:
             - "tests/**"
             - "scripts/run-runtime-godot.py"
             - "scripts/check-server-interop.py"
+            - "scripts/package-native.py"
             - "project.godot"
             - ".github/workflows/native-extension.yml"
+            - ".github/workflows/native-build.yml"
     push:
         branches:
             - main
@@ -27,8 +29,10 @@ on:
             - "tests/**"
             - "scripts/run-runtime-godot.py"
             - "scripts/check-server-interop.py"
+            - "scripts/package-native.py"
             - "project.godot"
             - ".github/workflows/native-extension.yml"
+            - ".github/workflows/native-build.yml"
     workflow_dispatch:
 
 permissions:
@@ -80,134 +84,15 @@ jobs:
               working-directory: native
               run: cargo test --locked
 
-    build:
-        name: Build ${{ matrix.name }}
-        runs-on: ${{ matrix.runner }}
-        timeout-minutes: 30
-        defaults:
-            run:
-                shell: bash
-        strategy:
-            fail-fast: false
-            matrix:
-                include:
-                    - name: linux-x86_64
-                      # The oldest hosted image: its glibc sets the floor.
-                      runner: ubuntu-22.04
-                      targets: x86_64-unknown-linux-gnu
-                      file: libsignal_fish_native.linux.x86_64.so
-                    - name: linux-arm64
-                      runner: ubuntu-22.04-arm
-                      targets: aarch64-unknown-linux-gnu
-                      file: libsignal_fish_native.linux.arm64.so
-                    - name: windows-x86_64
-                      runner: windows-2022
-                      targets: x86_64-pc-windows-msvc
-                      file: signal_fish_native.windows.x86_64.dll
-                    - name: macos-universal
-                      runner: macos-15
-                      targets: x86_64-apple-darwin aarch64-apple-darwin
-                      file: libsignal_fish_native.macos.universal.dylib
-                    - name: android-arm64
-                      runner: ubuntu-24.04
-                      targets: aarch64-linux-android
-                      file: libsignal_fish_native.android.arm64.so
-                    - name: android-x86_64
-                      runner: ubuntu-24.04
-                      targets: x86_64-linux-android
-                      file: libsignal_fish_native.android.x86_64.so
-                    - name: ios-arm64
-                      runner: macos-15
-                      targets: aarch64-apple-ios
-                      file: libsignal_fish_native.ios.arm64.dylib
-        env:
-            NAME: ${{ matrix.name }}
-            TARGETS: ${{ matrix.targets }}
-            FILE: ${{ matrix.file }}
-            # Godot 4.3 supports macOS 10.13 and iOS 12.
-            MACOSX_DEPLOYMENT_TARGET: "10.13"
-            IPHONEOS_DEPLOYMENT_TARGET: "12.0"
-        steps:
-            - name: Check out repository
-              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-              with:
-                  persist-credentials: false
-
-            - name: Install Rust
-              run: |
-                  # shellcheck disable=SC2086 # one target per word
-                  rustup toolchain install "${RUSTUP_TOOLCHAIN}" --profile minimal --target ${TARGETS// / --target }
-
-            - name: Cache Cargo
-              uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-              with:
-                  path: |
-                      ~/.cargo/registry/index
-                      ~/.cargo/registry/cache
-                      ~/.cargo/git/db
-                      native/target
-                  key: native-${{ matrix.name }}-${{ hashFiles('native/Cargo.lock') }}
-
-            # The NDK is on the hosted image. API 21 is the oldest Android
-            # that Godot 4.3 supports; 16 KiB pages are a Google Play rule.
-            - name: Set up the Android NDK
-              if: startsWith(matrix.name, 'android-')
-              run: |
-                  ndk_bin="${ANDROID_NDK_LATEST_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
-                  target_env="${TARGETS//-/_}"
-                  target_upper="${target_env^^}"
-                  {
-                      echo "CARGO_TARGET_${target_upper}_LINKER=${ndk_bin}/${TARGETS}21-clang"
-                      echo "CC_${target_env}=${ndk_bin}/${TARGETS}21-clang"
-                      echo "AR_${target_env}=${ndk_bin}/llvm-ar"
-                      echo "RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384"
-                  } >> "${GITHUB_ENV}"
-
-            # A static C runtime: the DLL needs no Visual C++ redistributable.
-            - name: Link the C runtime statically
-              if: runner.os == 'Windows'
-              run: echo "RUSTFLAGS=-C target-feature=+crt-static" >> "${GITHUB_ENV}"
-
-            - name: Build the library
-              run: |
-                  for target in ${TARGETS}; do
-                      cargo build --locked --release --manifest-path native/Cargo.toml --target "${target}"
-                  done
-
-            - name: Collect the library
-              run: |
-                  mkdir -p dist/bin
-                  out="native/target"
-                  case "${NAME}" in
-                      macos-universal)
-                          lipo -create -output "dist/bin/${FILE}" \
-                              "${out}/x86_64-apple-darwin/release/libsignal_fish_native.dylib" \
-                              "${out}/aarch64-apple-darwin/release/libsignal_fish_native.dylib"
-                          lipo -info "dist/bin/${FILE}"
-                          ;;
-                      ios-arm64)
-                          cp "${out}/${TARGETS}/release/libsignal_fish_native.dylib" "dist/bin/${FILE}"
-                          ;;
-                      windows-x86_64)
-                          cp "${out}/${TARGETS}/release/signal_fish_native.dll" "dist/bin/${FILE}"
-                          ;;
-                      *)
-                          cp "${out}/${TARGETS}/release/libsignal_fish_native.so" "dist/bin/${FILE}"
-                          ;;
-                  esac
-                  ls -l dist/bin
-
-            - name: Upload the library
-              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-              with:
-                  name: native-${{ matrix.name }}
-                  path: dist/bin/${{ matrix.file }}
-                  if-no-files-found: error
-                  retention-days: 7
+    native:
+        name: Native
+        uses: ./.github/workflows/native-build.yml
+        with:
+            cache: true
 
     test:
         name: Godot ${{ matrix.godot }} suites with the extension
-        needs: build
+        needs: native
         runs-on: ubuntu-24.04
         timeout-minutes: 15
         strategy:
@@ -253,7 +138,7 @@ jobs:
 
     server-interop:
         name: Server 0.16.3 interop (Godot ${{ matrix.godot }})
-        needs: build
+        needs: native
         runs-on: ubuntu-24.04
         timeout-minutes: 15
         strategy:
@@ -298,43 +183,3 @@ jobs:
               run: |
                   python3 -E scripts/check-server-interop.py \
                       --native "${RUNNER_TEMP}/native/libsignal_fish_native.linux.x86_64.so"
-
-    bundle:
-        name: Bundle the extension
-        needs: build
-        runs-on: ubuntu-24.04
-        timeout-minutes: 10
-        steps:
-            - name: Check out repository
-              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-              with:
-                  persist-credentials: false
-
-            - name: Download the libraries
-              uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-              with:
-                  pattern: native-*
-                  path: addons/signal_fish_native/bin
-                  merge-multiple: true
-
-            # Every library that the .gdextension names must be in the bundle.
-            - name: Check the bundle
-              run: |
-                  cp native/signal_fish_native.gdextension addons/signal_fish_native/
-                  missing=0
-                  while IFS= read -r path; do
-                      if [ ! -f "${path#res://}" ]; then
-                          echo "::error::missing ${path}"
-                          missing=1
-                      fi
-                  done < <(grep -o '"res://[^"]*"' native/signal_fish_native.gdextension | tr -d '"')
-                  ls -l addons/signal_fish_native/bin
-                  exit "${missing}"
-
-            - name: Upload the bundle
-              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-              with:
-                  name: signal_fish_native
-                  path: addons/signal_fish_native
-                  if-no-files-found: error
-                  retention-days: 14

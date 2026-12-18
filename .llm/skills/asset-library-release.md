@@ -12,11 +12,16 @@ How a `vMAJOR.MINOR.PATCH` tag updates the existing Godot Asset Library entry.
 
 1. Push a `vMAJOR.MINOR.PATCH` tag on `main`, or run the `Release` workflow
    (`workflow_dispatch`, input `version`).
-2. `release` job: validate the tag, cut notes from `CHANGELOG.md`, check
-   `addons/signal_fish/plugin.cfg` `version` matches (tag minus the `v`),
-   package the addon zip, and publish the GitHub Release. Manual runs create
-   the tag; pushed tags must point to a commit on `main`.
-3. `publish-asset-store` job (needs `release`): submit an Asset Library edit
+2. `native` job (`native-build.yml`, no Cargo cache): build the optional
+   `zstd_stream` GDExtension for every platform and bundle it with
+   `scripts/package-native.py`.
+3. `release` job (needs `native`): validate the tag, cut notes from
+   `CHANGELOG.md`, check `addons/signal_fish/plugin.cfg` `version` matches
+   (tag minus the `v`), package the addon zip and the native extension zip
+   with its sha256 (the zip check fails on a missing library), and publish
+   the GitHub Release. Manual runs create the tag; pushed tags must point to
+   a commit on `main`.
+4. `publish-asset-store` job (needs `release`): submit an Asset Library edit
    via `deep-entertainment/godot-asset-lib-action` (pinned to commit SHA).
 
 The submit step skips with a log line when credentials or the asset ID are not

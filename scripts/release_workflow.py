@@ -50,6 +50,12 @@ def check_new_tag(environment: dict[str, str]) -> None:
         raise ReleaseWorkflowError(f"could not query tags (git ls-remote exit {result.returncode})")
 
 
+def release_assets(version: str) -> list[str]:
+    """The addon ZIP, the native extension ZIP (#610), and its sha256."""
+    native = f"signal-fish-godot-native-{version}.zip"
+    return [f"signal-fish-godot-{version}.zip", native, f"{native}.sha256"]
+
+
 def publish(environment: dict[str, str]) -> None:
     version = required(environment, "VERSION")
     repo = required(environment, "GITHUB_REPOSITORY")
@@ -80,7 +86,7 @@ def publish(environment: dict[str, str]) -> None:
                 version,
                 "--repo",
                 repo,
-                f"signal-fish-godot-{version}.zip",
+                *release_assets(version),
                 "--clobber",
             ],
             check=True,
@@ -119,7 +125,7 @@ def publish(environment: dict[str, str]) -> None:
             version,
             "--notes-file",
             "release-notes.md",
-            f"signal-fish-godot-{version}.zip",
+            *release_assets(version),
         ],
         check=False,
     )
@@ -204,7 +210,14 @@ class ReleaseWorkflowTests(unittest.TestCase):
                     args[:6], ["gh", "release", "create", "v1.2.3", "--repo", "owner/repo"]
                 )
                 self.assertEqual(args[6 : 6 + len(expected)], expected)
-                self.assertEqual(args[-1], "signal-fish-godot-v1.2.3.zip")
+                self.assertEqual(
+                    args[-3:],
+                    [
+                        "signal-fish-godot-v1.2.3.zip",
+                        "signal-fish-godot-native-v1.2.3.zip",
+                        "signal-fish-godot-native-v1.2.3.zip.sha256",
+                    ],
+                )
                 run.return_value.returncode = 1
                 with self.assertRaisesRegex(ReleaseWorkflowError, "gh release create failed"):
                     publish({**base, "GITHUB_EVENT_NAME": event})
@@ -227,6 +240,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
             commands = [call.args[0] for call in run.call_args_list]
             self.assertEqual(len(commands), 3)
             self.assertEqual(commands[1][:4], ["gh", "release", "upload", "v1.2.3"])
+            self.assertEqual(commands[1][6:9], release_assets("v1.2.3"))
             self.assertEqual(commands[2][:4], ["gh", "release", "edit", "v1.2.3"])
             self.assertIn("--draft=false", commands[2])
             self.assertIn("--notes-file", commands[2])

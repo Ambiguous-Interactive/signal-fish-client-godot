@@ -195,12 +195,20 @@ to the frames before it. Repeated game state then compresses to a few
 bytes. GDScript cannot do this, so an optional Rust GDExtension adds it.
 The addon stays pure GDScript and works the same without it.
 
-Install: put `signal_fish_native.gdextension` in
-`res://addons/signal_fish_native/` and the libraries in its `bin` folder,
-with the file names that the `.gdextension` file gives. The
-`signal_fish_native` artifact of the `Native Extension` workflow holds
-this folder. The addon finds the `SignalFishZstdStream` class at run time.
-It needs Godot 4.3 or later.
+Install:
+
+1. Download `signal-fish-godot-native-vX.Y.Z.zip` and its `.sha256` file
+   from the [GitHub release](https://github.com/Ambiguous-Interactive/signal-fish-client-godot/releases)
+   with the same version as your addon. The Asset Library download has
+   only the GDScript addon.
+2. Check the archive: `sha256sum -c signal-fish-godot-native-vX.Y.Z.zip.sha256`.
+3. Extract it in your project folder. It adds
+   `addons/signal_fish_native/` next to `addons/signal_fish/`, with the
+   `.gdextension` file, the libraries in `bin/`, the license and the
+   third-party notices.
+
+The addon finds the `SignalFishZstdStream` class at run time. It needs
+Godot 4.3 or later. Without the folder the addon uses `zstd` only.
 
 | Platform | Library                                          |
 | -------- | ------------------------------------------------ |
