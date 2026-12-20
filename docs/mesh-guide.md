@@ -8,6 +8,68 @@ description: "SFWebRTCMesh: opt-in v3 session plans, WebRTC signaling handled fo
 into a working `WebRTCMultiplayerPeer` mesh. The core server-relayed client
 stays zero-native; relay-only users pay nothing.
 
+## Choose a topology by room size
+
+| Room size                                        | Topology | Why                                                                                                   |
+| ------------------------------------------------ | -------- | ----------------------------------------------------------------------------------------------------- |
+| 2 to 8 players                                   | `mesh`   | Game data goes directly between the players. Each player sends one copy to each peer, a small upload. |
+| More than 8 players                              | `host`   | Each player has one link, to the host. Only the host's upload grows with the room.                    |
+| The game needs server limits or hidden addresses | `relay`  | See [What a direct link changes](#what-a-direct-link-changes).                                        |
+
+`SFWebRTCMesh` runs both peer-to-peer topologies. It opens one link to each
+peer in the plan. In a `mesh` plan, each player has a link to every other
+player. In a `host` plan, a player has a link only to the host, and the host
+has a link to every player. The players have no links to each other, so send
+game data to the host and let the host forward it.
+
+The server selects one plan for the whole room when the game starts. It
+selects `mesh` only when every member advertises `mesh` and `webrtc`. It
+selects `host` only when every member advertises `host` and `webrtc`. Thus:
+
+- For rooms of 2 to 8 players, set `supported_topologies` to `relay` and
+  `mesh`, and `supported_transports` to `relay` and `webrtc`.
+- For larger rooms, set `supported_topologies` to `relay` and `host`, without
+  `mesh`. A server operator can also limit a game to `host` with
+  `session.game_topology_mappings`.
+
+One member that advertises only `relay` keeps the whole room on the relay.
+For the upload of each player at each room size, and for how the server
+selects a plan, see
+[Choose a Session Topology](https://ambiguous-interactive.github.io/signal-fish-server/concepts/choosing-a-topology/)
+in the server docs.
+
+### What a direct link changes
+
+- Each player learns the IP addresses of the players it has links to. In a
+  `host` session, a player learns only the host's address, and the host
+  learns every address.
+- Direct traffic does not go through the server's per-player rate limits or
+  message size caps. Check the size and rate of peer data in the game.
+- Spectators get game data only through the server relay. Send a relay copy
+  when the room has spectators.
+- The server relay stays open during a peer-to-peer session. The application
+  owns relay fallback: when a link closes, send that data through the relay.
+
+See
+[What a direct path loses](https://ambiguous-interactive.github.io/signal-fish-server/concepts/choosing-a-topology/#what-a-direct-path-loses)
+for the server's view of these trade-offs.
+
+### Known limits
+
+- [#403](https://github.com/Ambiguous-Interactive/signal-fish-client-godot/issues/403):
+  Godot can report the wrong transfer mode for a packet when channels carry
+  mixed traffic. Receive through `get_safe_multiplayer_peer()`, which keeps
+  each packet's bytes and transfer mode together.
+- [#442](https://github.com/Ambiguous-Interactive/signal-fish-client-godot/issues/442):
+  a Web export can drop reliable packets when the 64 KiB channel receive
+  buffer fills. Poll every frame, and limit the bytes in flight (see
+  [Snapshot bytes and receive buffers](#snapshot-bytes-and-receive-buffers)).
+
+Live mesh links passed on Linux with the native WebRTC extension
+(webrtc-native 1.2.2-stable) and in Chromium Web exports. No run in this
+repository has tested Windows, macOS, Android, iOS, Firefox or Safari links.
+Test the mesh on each target platform before you ship it there.
+
 ## Opt in through config capabilities
 
 Set the v3 capability fields on `SignalFishConfig`:
