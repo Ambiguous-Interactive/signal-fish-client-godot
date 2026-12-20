@@ -109,7 +109,8 @@ The demo project in this repository has two runnable scenes:
 - `demo/p2p.tscn`: the same flow over the opt-in WebRTC mesh. It connects
   with a v3 config, attaches `SFWebRTCMesh`, and chats over mesh RPCs once
   a session plan lands. Run two instances joining the same room to see the
-  peer connection form.
+  peer connection form. For which topology to use at each room size, see
+  [Choose a topology by room size](mesh-guide.md#choose-a-topology-by-room-size).
 
 Both scenes run in the editor or headless. CI boots them headless on every
 run.

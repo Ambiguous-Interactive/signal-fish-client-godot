@@ -59,6 +59,7 @@ func run_all() -> void:
 		_test_plan_opens_peers_and_reports_boundaries,
 		_test_plan_before_room_baseline_is_ignored,
 		_test_plan_replaces_fully,
+		_test_host_webrtc_plan_links_only_the_host,
 		_test_plan_peer_count_stays_bounded,
 		_test_plan_flip_never_doubles_past_cap,
 		_test_relay_queue_stays_bounded,
@@ -171,7 +172,8 @@ func _inject_plan(
 	generation: String = "40000000-0000-0000-0000-000000000001",
 	transport: String = "webrtc",
 	ice_servers: Variant = null,
-	topology: String = "mesh"
+	topology: String = "mesh",
+	host: String = ""
 ) -> void:
 	var data: Dictionary = {
 		"generation": generation,
@@ -182,6 +184,8 @@ func _inject_plan(
 	}
 	if ice_servers != null:
 		data["ice_servers"] = ice_servers
+	if not host.is_empty():
+		data["host"] = host
 	var fake_transport: SFFakeTransportScript = client.transport
 	# The mesh relays through send_signal/send_transport_status, both gated on
 	# the v3 negotiation. Duplicate ProtocolInfo stays a silent no-op (issue
@@ -459,6 +463,52 @@ func _test_plan_replaces_fully() -> void:
 	_assert_equal(5, multiplayer.added.size(), "no peer opened for the direct plan")
 	mesh.free()
 	client.free()
+	_done()
+
+
+## Issue #613: a host plan over WebRTC lists only the host for a client, and
+## every client for the host (server docs/architecture/handoff-and-topologies.md).
+## The mesh opens one link per listed peer, so a client holds one link and only
+## the host's links grow with the room. The mesh-guide room-size advice relies on it.
+func _test_host_webrtc_plan_links_only_the_host() -> void:
+	var client := _make_in_room_client()
+	var mesh := _make_mesh()
+	_attach(mesh, client)
+	_inject_plan(
+		client,
+		[_peer(PLAYER_B, true)],
+		"40000000-0000-0000-0000-000000000001",
+		"webrtc",
+		null,
+		"host",
+		PLAYER_B
+	)
+	var client_links := _mesh_peers(mesh)
+	_assert_equal(1, client_links.size(), "a client opens one link, to the host")
+	_assert_equal(1, client_links[0].create_offer_calls, "the client offers to the host")
+	_assert_equal(1, mesh.get_peer_count(), "the client's mesh holds only the host")
+	mesh.free()
+	client.free()
+
+	var host_client := _make_in_room_client()
+	var host_mesh := _make_mesh()
+	_attach(host_mesh, host_client)
+	_inject_plan(
+		host_client,
+		[_peer(PLAYER_B, false), _peer(PLAYER_C, false), _peer(PLAYER_D, false)],
+		"40000000-0000-0000-0000-000000000001",
+		"webrtc",
+		null,
+		"host",
+		PLAYER_A
+	)
+	var host_links := _mesh_peers(host_mesh)
+	_assert_equal(3, host_links.size(), "the host opens one link per client")
+	for link: FakePeerConnection in host_links:
+		_assert_equal(0, link.create_offer_calls, "the host answers every client")
+	_assert_equal(3, host_mesh.get_peer_count(), "the host's mesh holds every client")
+	host_mesh.free()
+	host_client.free()
 	_done()
 
 
